@@ -52,8 +52,21 @@ python mcroute_gui.py          # then open http://127.0.0.1:5050
   UP / DOWN and speed; type to filter.
 - **Paste list:** takes `mcast, source, in, out` lines or the `--flows` CSV.
 - **Options:** VLAN, expected rate and all-or-nothing, behind one collapsed line.
-- **Buttons:** **Dry run**, **Route**, **Remove**. Route and Remove confirm first;
-  the Dry run button turns into Stop while a dry run is going.
+- **Buttons:** **Dry run**, **Route**, **Remove**. Route and Remove confirm first.
+  While a run is going, the first button stops it:
+  - **Dry run:** Stop.
+  - **Route:** **Cancel + revert** (2026-11-10, `POST /api/cancel`). The engine stops
+    at its next safe point (each hop, each stream, just before the crosspoint writes,
+    every bandwidth poll, or a pending question) and rolls back the run's journal.
+    That covers routes, added mappings, copies taken off by Replace (re-routed), and
+    every out-port set that had already finished. It never stops inside a write, so
+    nothing is left un-journaled. It lands within one bandwidth poll (~5 s); a 4 s
+    crosspoint settle in progress finishes first. On FAKE boxes, a cancel mid hop 2
+    reverted 4 writes in 2.8 s. **Not yet run on hardware.**
+  - **Remove:** **Stop removing**. Stops at the next safe point. What was already
+    removed stays removed; there is nothing to revert.
+  - **Engine:** `route_group(cancel=, keep=)` and `route_sets(cancel=)`. The CLI does
+    not use it (Ctrl+C there is still unsafe mid-run).
 - **Log:** collapsed, and opens on a failure.
 - **One page only:** the classic page (`/classic`) was removed on 2026-11-10; it is in git history.
 

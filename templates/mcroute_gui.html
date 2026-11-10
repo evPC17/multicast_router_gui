@@ -296,7 +296,7 @@
 <script>
 const $ = id => document.getElementById(id);
 let hops = [], hopMeta = [], flowList = [], cells = [], flowFailed = [];
-let polling = null, since = 0, running = false, runLive = false, runUndo = false, stopping = false, stopped = false;
+let polling = null, since = 0, running = false, runLive = false, runUndo = false, stopping = false, stopped = false, cancelled = false;
 let topo = {boxes: []};
 
 async function api(url, body) {
@@ -527,8 +527,15 @@ function portText(f) {
 
 // ---------------------------------------------------------------- buttons
 function sync() {
-    $('btn-dry').textContent = running && !runLive ? (stopping ? 'Stopping…' : 'Stop') : 'Dry run';
-    $('btn-dry').disabled = running && (runLive || stopping);
+    // while a run is going the first button stops it: a dry run just stops, a live
+    // route is cancelled and everything it wrote reverted, a Remove stops part-way
+    const stopText = !runLive ? 'Stop' : runUndo ? 'Stop removing' : 'Cancel + revert';
+    $('btn-dry').textContent = running ? (stopping ? (runLive && !runUndo ? 'Reverting…' : 'Stopping…') : stopText) : 'Dry run';
+    $('btn-dry').disabled = running && stopping;
+    $('btn-dry').classList.toggle('rm', running && runLive);
+    $('btn-dry').title = !running ? 'Read every box on the path and show what would change. Writes nothing.'
+        : !runLive ? 'Stop the dry run.' : runUndo ? 'Stop at the next safe point. What is already removed stays removed.'
+        : 'Stop at the next safe point and undo everything this run wrote.';
     $('btn-go').disabled = running;
     $('btn-rm').disabled = running;
     $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : 'IDLE';
@@ -552,7 +559,9 @@ function hopSummary(n) {
     const rolled = col.filter(x => (x.cls || '').includes('rolled')).length;
     const active = hopMeta[n] && hopMeta[n].active;
     let cls = '', state = 'PENDING', detail = '';
-    if (bad || (hopMeta[n] && hopMeta[n].failed)) { cls = 'bad'; state = 'FAILED'; }
+    const cancelledOnly = col.filter(x => (x.cls || '').startsWith('bad')).every(x => x.state === 'CANCELLED') &&
+                          (bad || (hopMeta[n] && hopMeta[n].cancelled));
+    if (bad || (hopMeta[n] && hopMeta[n].failed)) { cls = 'bad'; state = cancelledOnly ? 'CANCELLED' : 'FAILED'; }
     else if (rolled) { cls = 'rolled'; state = 'ROLLED BACK'; }
     else if (active) { cls = 'active'; state = hopMeta[n].step || 'CHECKING'; }
     else if (ok + warn === total && total) { cls = warn ? 'warn' : 'ok'; state = col[0].state || 'ROUTED'; }
@@ -685,16 +694,16 @@ function applyEvent(ev) {
             break;
         }
         case 'hop_fail': {
-            const who = ev.flow ?? null;
+            const who = ev.flow ?? null, failState = ev.error === 'cancelled by user' ? 'CANCELLED' : 'FAILED';
             if (ev.hop != null) {
                 if (who === null && ev.flows) {
-                    ev.flows.forEach(k => { setCell(k, ev.hop, {cls: 'bad', state: 'FAILED', detail: ev.error}); flowFailed[k] = true; });
+                    ev.flows.forEach(k => { setCell(k, ev.hop, {cls: 'bad', state: failState, detail: ev.error}); flowFailed[k] = true; });
                     if (!cells.some(r => r[ev.hop] && r[ev.hop].cls === 'active')) hopMeta[ev.hop].active = false;
                 } else if (who === null) {
-                    hopMeta[ev.hop] = {...hopMeta[ev.hop], active: false, failed: true};
-                    activeFlows().forEach(k => setCell(k, ev.hop, {cls: 'bad', state: 'FAILED', detail: ev.error}));
+                    hopMeta[ev.hop] = {...hopMeta[ev.hop], active: false, failed: true, cancelled: failState === 'CANCELLED'};
+                    activeFlows().forEach(k => setCell(k, ev.hop, {cls: 'bad', state: failState, detail: ev.error}));
                 } else {
-                    setCell(who, ev.hop, {cls: 'bad', state: 'FAILED', detail: ev.error});
+                    setCell(who, ev.hop, {cls: 'bad', state: failState, detail: ev.error});
                     flowFailed[who] = true;
                     if (!cells.some(r => r[ev.hop] && r[ev.hop].cls === 'active')) hopMeta[ev.hop].active = false;
                 }
@@ -707,7 +716,8 @@ function applyEvent(ev) {
                 b.dataset.unreach = '1';
             } else {
                 $('banner').dataset.unreach = '';
-                showBanner('bad', `<b>Failed${name}:</b> ` + esc(ev.error));
+                if (ev.error === 'cancelled by user') showBanner('plan', '<b>Cancelled by you</b>');
+                else showBanner('bad', `<b>Failed${name}:</b> ` + esc(ev.error));
             }
             $('logbox').open = true;
             break;
@@ -734,6 +744,7 @@ function applyEvent(ev) {
             break;
         case 'summary': ev.flow_ok.forEach((ok, k) => { if (!ok) flowFailed[k] = true; }); break;
         case 'stopped': stopped = true; break;
+        case 'cancelled': cancelled = true; break;
         case 'done': hideAsk(); finish(ev.ok); break;
     }
     render();
@@ -747,6 +758,13 @@ function finish(ok) {
     const name = flowList.length > 1 ? `${flowList.length} streams` : (flowList[0] ? flowList[0].mcast : '');
     const nOk = flowFailed.filter(f => !f).length;
     if (stopped) { $('run-title').textContent = `${name} — dry run stopped`; showBanner('plan', 'Stopped. Nothing was written.'); return render(); }
+    if (cancelled) {
+        $('run-title').textContent = `${name} — ${runUndo ? 'remove stopped' : 'cancelled'}`;
+        if (runUndo) showBanner('bad', '<b>Remove stopped part-way.</b> What it had removed stays removed; run Remove again to finish, or Route to put it back.');
+        else if (!/rolled back/.test($('banner').innerText)) showBanner('plan', 'Cancelled. Nothing had been written yet.');
+        $('logbox').open = true;
+        return render();
+    }
     if (!ok) {
         if (flowList.length > 1 && nOk && nOk < flowList.length && !$('atomic').checked) {
             $('run-title').textContent = `${name} — ${nOk} of ${flowList.length} landed`;
@@ -783,8 +801,14 @@ async function poll() {
 }
 
 async function start(live, undo) {
-    if (running) {                       // the Dry run button is Stop while a dry run is going
-        if (!runLive) { stopping = true; sync(); api('/api/stop', {}).catch(e => showBanner('bad', esc(e.message))); }
+    if (running) {                       // the Dry run button is Stop / Cancel + revert while a run is going
+        if (stopping) return;
+        if (runLive && !confirm(runUndo
+                ? 'Stop the Remove at the next safe point?\n\nWhat it has already removed stays removed.'
+                : 'Cancel this route and revert it?\n\nThe run stops at its next safe point (within a few seconds) and un-routes and clears ' +
+                  'everything it wrote, on every hop, including streams that had already finished. Copies it took off a port are put back.')) return;
+        stopping = true; sync();
+        api(runLive ? '/api/cancel' : '/api/stop', {}).catch(e => { stopping = false; sync(); showBanner('bad', esc(e.message)); });
         return;
     }
     let b;
@@ -802,7 +826,7 @@ async function start(live, undo) {
     $('log').innerHTML = '';
     hideBanner();
     try { await api('/api/run', b); } catch (e) { return showBanner('bad', esc(e.message)); }
-    running = true; runLive = live; runUndo = undo; stopping = false; stopped = false; since = 0;
+    running = true; runLive = live; runUndo = undo; stopping = false; stopped = false; cancelled = false; since = 0;
     $('run-title').textContent = `${b.flows.length > 1 ? b.flows.length + ' streams' : b.flows[0].mcast} — ${live ? (undo ? 'removing' : 'routing') : 'dry run'}…`;
     sync();
     polling = setInterval(poll, 400);

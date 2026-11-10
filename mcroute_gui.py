@@ -81,9 +81,12 @@ def _ask(**question):
     with _lock:
         choice = JOB.get("answer") or "abort"
         JOB["answered"] = None
+    _check_stop()
+    if JOB.get("cancel"):                   # Cancel + revert pressed while asking
+        _add("answered", ask=seq, choice="cancel")
+        raise mcroute.Cancelled("cancelled by user")
     _add("answered", ask=seq, choice=choice)
     _add("log", line="    you chose: %s" % choice.upper())
-    _check_stop()
     return choice
 
 
@@ -101,8 +104,14 @@ def _worker(p):
             Topology(), p["flows"], p["src_box"], p["in_port"],
             p["dst_box"], p["vlan"], p["live"], p["undo"], p["bitrate"],
             log=log, out_port=p["out_port"], event=event, atomic=p["atomic"],
-            on_copy=_ask)
+            on_copy=_ask, cancel=lambda: bool(JOB.get("cancel")))
         _add("summary", flow_ok=flow_ok)
+        if JOB.get("cancel"):
+            _add("log", line="")
+            _add("log", line="CANCELLED by user" + (
+                " -- the Remove stopped part-way; what it had removed stays removed"
+                if p["undo"] else " -- everything this run wrote was reverted (see above)"))
+            _add("cancelled", undo=p["undo"])
     except StopRun:
         _add("log", line="STOPPED by user (dry run, nothing was written)")
         _add("stopped")
@@ -491,7 +500,7 @@ def run():
                 if p["kind"] == "multi" else p["mcast"])
         logfile = os.path.join(RUNS_DIR, "%s_%s_%s.jsonl" % (stamp, name, kind))
         JOB.update(id=JOB["id"] + 1, running=True, ok=None, events=[], params=p,
-                   logfile=logfile, stop=False)
+                   logfile=logfile, stop=False, cancel=False)
         job_id = JOB["id"]
     try:
         # nested, not **p: p has its own "kind" (single / multi), which would
@@ -518,6 +527,27 @@ def stop():
         JOB["stop"] = True
         if JOB.get("answered"):             # waiting on a question: let it go
             JOB["answered"].set()
+    return jsonify(success=True)
+
+
+@app.route("/api/cancel", methods=["POST"])
+def cancel():
+    """Cancel a live run and revert what it wrote.  The engine stops at its next
+    safe point (each hop, each stream, before the crosspoint writes, every
+    bandwidth poll -- within ~5 s) and rolls back its journal, including sets
+    that already finished.  A Remove run just stops there: nothing to revert.
+    A dry run is simply stopped."""
+    with _lock:
+        if not JOB["running"]:
+            return jsonify(success=False, error="no run in progress"), 409
+        if JOB["params"]["live"]:
+            JOB["cancel"] = True
+        else:
+            JOB["stop"] = True
+        if JOB.get("answered"):             # waiting on a question: let it go
+            JOB["answered"].set()
+    _add("log", line="")
+    _add("log", line="CANCEL requested -- stopping at the next safe point")
     return jsonify(success=True)
 
 

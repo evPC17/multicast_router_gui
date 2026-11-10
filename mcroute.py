@@ -115,6 +115,11 @@ class FlowError(DeviceError):
         self.flow = flow
 
 
+class Cancelled(DeviceError):
+    """The user cancelled the run.  Raised only at checkpoints where every write
+    so far is journaled, so the rollback reverts all of it."""
+
+
 class Journal:
     """Every write, tagged with its flow, so a failure can be unwound in reverse."""
 
@@ -256,7 +261,7 @@ def _speed(kbps):
 
 def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                 stream_kbps, log, out_port=None, event=None, atomic=True,
-                on_copy="abort"):
+                on_copy="abort", cancel=None, keep=None):
     """Route a group of flows hop by hop.
 
     flows: [dict(mcast=, srcip=None, label=None, src_idx=None)].
@@ -270,8 +275,19 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     `event(kind, **data)`, if given, receives structured progress for a GUI:
     path, hop_start, hop_info, bw_wait, hop_done, hop_fail, rollback_done.
     Per-flow events carry flow=k; hop-wide ones carry flow=None.
+
+    `cancel()`, if given, is polled at safe points -- each hop, each flow, just
+    before the crosspoint writes, every bandwidth poll -- and a True raises
+    Cancelled there, which rolls back everything this group wrote.  Never from
+    inside a write, so nothing is left un-journaled.  `keep`, if given (a list),
+    receives this group's Journal when it finishes, so route_sets can revert
+    sets that already completed.
     """
     emit = event or (lambda kind, **data: None)
+
+    def checkpoint():
+        if cancel and cancel():
+            raise Cancelled("cancelled by user")
     F = len(flows)
     multi = F > 1
     hops = topo.path(src_ip_box, dst_ip)
@@ -388,6 +404,7 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
             if not alive:
                 break
             cur = n
+            checkpoint()
             emit("hop_start", hop=n, flow=None, ip=ip)
             if ip not in boxes:
                 boxes[ip] = Box(ip)
@@ -506,6 +523,7 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
             # ---- per flow: undo, or make sure it is mapped -------------------- #
             to_route, to_unroute = [], []
             for k in list(alive):
+                checkpoint()
                 f, L, c = flows[k], flog(k), ctx[k]
                 mc, idx, ingress = f["mcast"], c["idx"], c["ingress"]
                 try:
@@ -646,6 +664,7 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                 continue
 
             # ---- route the group out: back-to-back writes, one settle + diff --- #
+            checkpoint()
             status = {}
             for k in to_route:
                 box.enable_bw_monitor(ctx[k]["idx"])
@@ -684,6 +703,7 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                 idx_of = {ctx[k]["idx"]: k for k in to_route}
 
                 def progress(el, tot, kbps, n=n):
+                    checkpoint()            # routes are journaled by now
                     waiting = [i for i, v in kbps.items() if not v]
                     log("    waiting for bitrate %d/%d s (%s)"
                         % (el, tot, ("%s Kbps" % kbps[next(iter(kbps))]) if not multi
@@ -729,8 +749,11 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     except Exception as exc:
         flow = getattr(exc, "flow", None)
         log("")
-        log("FAILED%s: %s" % (" [%s]" % flows[flow]["label"] if multi and flow is not None
-                               else "", exc))
+        if isinstance(exc, Cancelled):
+            log("CANCELLED by user -- reverting everything this run wrote")
+        else:
+            log("FAILED%s: %s" % (" [%s]" % flows[flow]["label"] if multi and flow is not None
+                                   else "", exc))
         if not isinstance(exc, UnreachableError):   # that one already marked its hops
             emit("hop_fail", hop=cur, flow=flow, ip=hops[cur][0], error=str(exc))
         if multi and journal.count():
@@ -743,6 +766,8 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
         emit("rollback_done", writes=undone, flows=list(range(F)))
         return False, results, [False] * F
 
+    if keep is not None:
+        keep.append(journal)
     flow_ok = [k not in failed for k in range(F)]
     return all(flow_ok), results, flow_ok
 
@@ -758,7 +783,8 @@ def route_one(topo, mcast, srcip, src_ip_box, in_port, dst_ip, vlan,
 
 
 def route_sets(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
-               stream_kbps, log, out_port=None, event=None, atomic=True, on_copy="abort"):
+               stream_kbps, log, out_port=None, event=None, atomic=True, on_copy="abort",
+               cancel=None):
     """Flows that leave by different ports of the last box, one to one.
 
     A flow's own "out_port" overrides out_port.  A hop routes one egress port at
@@ -766,15 +792,36 @@ def route_sets(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     events are renumbered to the caller's flow order so it reads as one run.
     All-or-nothing holds within one egress port's set, not across sets.
     Same return as route_group.
+
+    `cancel()` (see route_group) reverts the whole run: the set in progress rolls
+    itself back, then every set that already finished is reverted too, and no
+    further set starts.  A Remove run has nothing to revert -- it just stops.
     """
     emit = event or (lambda kind, **data: None)
     sets = {}
     for k, f in enumerate(flows):
         sets.setdefault(f.get("out_port", out_port), []).append(k)
+    done = []                                   # journals of finished sets
+
+    def revert_finished():
+        if not (cancel and cancel()):
+            return False
+        n = sum(j.count() for j in done)
+        if n:
+            log("")
+            log("CANCELLED by user -- reverting %d write(s) of the set(s) already routed" % n)
+            for j in reversed(done):
+                j.rollback(log)
+            emit("rollback_done", writes=n, flows=list(range(len(flows))))
+        return True
+
     if len(sets) == 1:
-        return route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
-                           stream_kbps, log, out_port=next(iter(sets)), event=event,
-                           atomic=atomic, on_copy=on_copy)
+        res = route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
+                          stream_kbps, log, out_port=next(iter(sets)), event=event,
+                          atomic=atomic, on_copy=on_copy, cancel=cancel, keep=done)
+        if revert_finished():               # cancelled after its last checkpoint
+            return False, res[1], [False] * len(flows)
+        return res
 
     log(BAR)
     log("%d streams leave %s by %d ports, routed one set after another:" % (
@@ -812,10 +859,12 @@ def route_sets(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
             later = {flows[j]["mcast"] for o, js in sets.items()
                      if list(sets).index(o) > list(sets).index(op) for j in js}
             sub = [dict(f, keep_mappings=True) if f["mcast"] in later else f for f in sub]
+        if cancel and cancel():
+            break
         try:
             _, res, ok = route_group(topo, sub, src_ip_box, in_port, dst_ip, vlan, live,
                                      undo, stream_kbps, log, out_port=op, event=ev,
-                                     atomic=atomic, on_copy=on_copy)
+                                     atomic=atomic, on_copy=on_copy, cancel=cancel, keep=done)
         except Exception as exc:                # topology / login: this set only
             log("ERROR (out p%s): %s" % (op, exc))
             ev("hop_fail", hop=None, flow=None, ip=None, error=str(exc))
@@ -823,6 +872,8 @@ def route_sets(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
         for j, k in enumerate(ks):
             results[k] = res.get(j, [])
             flow_ok[k] = ok[j]
+    if revert_finished():
+        return False, results, [False] * len(flows)
     return all(flow_ok), results, flow_ok
 
 
