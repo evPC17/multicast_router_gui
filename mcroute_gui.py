@@ -1,0 +1,489 @@
+#!/usr/bin/env python
+"""
+Browser GUI for mcroute: pick the multicast, where it enters and where it should
+leave, then watch each IPX / NATX hop get mapped, routed and bitrate-verified.
+
+    python mcroute_gui.py            # http://127.0.0.1:5050
+
+All the routing and every check is mcroute.route_one -- this file only runs it on
+a worker thread and relays its progress events to the page.  Same rules as the
+CLI: dry run unless Live is chosen, one run at a time, failures roll back.
+
+Listens on 127.0.0.1 only: it writes to shared routers, so it is not offered to
+the rest of the network unless --host says so.
+"""
+import argparse
+import ipaddress
+import json
+import os
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+
+from flask import Flask, jsonify, render_template, request
+
+import mcroute
+from mcast_lib import Box
+from topology import Topology
+
+app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True      # page edits show without a restart
+
+_lock = threading.Lock()
+JOB = {"id": 0, "running": False, "ok": None, "events": [], "params": None}
+
+
+RUNS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
+
+
+def _add(kind, **data):
+    with _lock:
+        ev = dict(seq=len(JOB["events"]), t=time.time(), kind=kind, **data)
+        JOB["events"].append(ev)
+        path = JOB.get("logfile")
+    # Every run is kept on disk: the page only holds the latest one, and a
+    # failure was once lost because the next run (an undo) replaced it.
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(ev) + "\n")
+        except OSError:
+            pass
+
+
+class StopRun(BaseException):
+    """Raised from the log/event callbacks when the user stops a dry run.
+    BaseException so the engine's `except Exception` handlers don't swallow it."""
+
+
+def _check_stop():
+    if JOB.get("stop"):
+        raise StopRun()
+
+
+ASK_TIMEOUT_S = 600
+CHOICES = ("replace", "keep", "abort")
+
+
+def _ask(**question):
+    """mcroute's on_copy callback: put the question to the page and wait for the
+    answer (POST /api/answer).  No answer in ASK_TIMEOUT_S = abort."""
+    _check_stop()
+    with _lock:
+        JOB["ask_seq"] = JOB.get("ask_seq", 0) + 1
+        JOB["answer"] = None
+        JOB["answered"] = threading.Event()
+        done, seq = JOB["answered"], JOB["ask_seq"]
+    _add("ask", ask=seq, **question)
+    if not done.wait(ASK_TIMEOUT_S):
+        _add("log", line="    no answer in %d min -- aborting this stream" % (ASK_TIMEOUT_S // 60))
+    with _lock:
+        choice = JOB.get("answer") or "abort"
+        JOB["answered"] = None
+    _add("answered", ask=seq, choice=choice)
+    _add("log", line="    you chose: %s" % choice.upper())
+    _check_stop()
+    return choice
+
+
+def _worker(p):
+    def log(line):
+        _check_stop()
+        _add("log", line=line)
+
+    def event(kind, **data):
+        _check_stop()
+        _add(kind, **data)
+
+    try:
+        ok, _, flow_ok = mcroute.route_sets(
+            Topology(), p["flows"], p["src_box"], p["in_port"],
+            p["dst_box"], p["vlan"], p["live"], p["undo"], p["bitrate"],
+            log=log, out_port=p["out_port"], event=event, atomic=p["atomic"],
+            on_copy=_ask)
+        _add("summary", flow_ok=flow_ok)
+    except StopRun:
+        _add("log", line="STOPPED by user (dry run, nothing was written)")
+        _add("stopped")
+        ok = False
+    except Exception as exc:                       # topology / login failures
+        _add("log", line="ERROR: %s" % exc)
+        _add("log", line=traceback.format_exc())
+        _add("hop_fail", hop=None, ip=None, error=str(exc))
+        ok = False
+    with _lock:
+        JOB["ok"] = ok
+        JOB["running"] = False
+    _add("done", ok=ok)
+
+
+# ------------------------------------------------------------------ helpers
+def _int_or_none(v, name):
+    if v in (None, ""):
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ValueError("%s must be a number" % name)
+
+
+MAX_FLOWS = 64
+
+
+def _ip(value, what):
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except ValueError:
+        raise ValueError("%s %r is not an IPv4 address" % (what, value))
+
+
+KINDS = ("single", "multi")
+
+
+def _flows(body, default_src):
+    """Single multicast -> one flow.  Multiple streams -> independent multicasts,
+    each labelled by its own address, each optionally with its own in port, out
+    port and existing index (row -> flow keys in_port / out_port / src_idx;
+    _params fills in the defaults).  A 2110 source is just multiple streams with
+    "all or nothing" on; the CLI's --flows still takes essence labels."""
+    kind = body.get("kind") or ("multi" if len(body.get("flows") or []) > 1 else "single")
+    if kind not in KINDS:
+        raise ValueError("unknown mode %r" % kind)
+    raw = body.get("flows") or [dict(mcast=body.get("mcast"))]
+    if kind == "single" and len(raw) != 1:
+        raise ValueError("single multicast mode routes exactly one multicast")
+    flows, seen = [], set()
+    for n, f in enumerate(raw, 1):
+        what = "multicast" if kind == "single" else "row %d" % n
+        mc = _ip(f.get("mcast"), what)
+        if not mc or not ipaddress.IPv4Address(mc).is_multicast:
+            raise ValueError("%s: multicast must be an IPv4 address in 224.0.0.0/4" % what)
+        ports = {}
+        if kind == "multi":
+            for key, name in (("in_port", "in port"), ("out_port", "out port"),
+                              ("src_idx", "index")):
+                v = _int_or_none(f.get(key), "%s %s" % (what, name))
+                if v is not None:
+                    ports[key] = v
+        # one multicast may go out several ports, but only once per port
+        key = (mc, ports.get("out_port"))
+        if key in seen:
+            raise ValueError("%s is listed twice%s" % (
+                mc, " for out port %s" % key[1] if key[1] is not None else ""))
+        seen.add(key)
+        flows.append(dict(label=mc if kind == "multi" else None, mcast=mc,
+                          srcip=_ip(f.get("srcip"), "%s source IP" % what) or default_src,
+                          **ports))
+    if not flows:
+        raise ValueError("enter a multicast")
+    if len(flows) > MAX_FLOWS:
+        raise ValueError("at most %d multicasts per run" % MAX_FLOWS)
+    return kind, flows
+
+
+def _params(body):
+    srcip = _ip(body.get("srcip"), "source IP")
+    kind, flows = _flows(body, srcip)
+    p = dict(
+        kind=kind, flows=flows, mcast=flows[0]["mcast"], srcip=srcip,
+        # Multiple streams: best effort unless "all or nothing" is ticked (tick
+        # it for a 2110 source -- one with an essence missing is broken).
+        atomic=(kind == "single" or body.get("atomic", False) is True),
+        src_box=(body.get("src_box") or "").strip(),
+        dst_box=(body.get("dst_box") or "").strip(),
+        in_port=_int_or_none(body.get("in_port"), "in port"),
+        out_port=_int_or_none(body.get("out_port"), "out port"),
+        src_idx=_int_or_none(body.get("src_idx"), "existing source index"),
+        vlan=_int_or_none(body.get("vlan"), "VLAN"),
+        bitrate=_int_or_none(body.get("bitrate"), "expected bitrate") or 0,
+        live=bool(body.get("live")), undo=bool(body.get("undo")),
+    )
+    if not p["src_box"] or not p["dst_box"]:
+        raise ValueError("source and destination boxes are required")
+    if kind == "multi":
+        # Per row: own in port, else read from its own index, else the default.
+        # Own out port, else the default (None = end of path).
+        for f in flows:
+            if "in_port" not in f:
+                f["in_port"] = None if "src_idx" in f else p["in_port"]
+            f.setdefault("out_port", p["out_port"])
+            if f["in_port"] is None and "src_idx" not in f:
+                raise ValueError("%s: needs an in port (its own or the default) or an index" % f["mcast"])
+        by_mc = {}
+        for f in flows:
+            if by_mc.setdefault(f["mcast"], f["in_port"]) != f["in_port"]:
+                raise ValueError("%s: one multicast cannot enter on two ports in one run" % f["mcast"])
+        if len({f["mcast"] for f in flows}) < len(flows):
+            for f in flows:                     # same address twice: tell the rows apart
+                f["label"] = "%s>p%s" % (f["mcast"], f["out_port"])
+    elif p["in_port"] is None and p["src_idx"] is None:
+        raise ValueError("in port is required unless an existing source index is given")
+    if p["src_idx"] is not None:
+        if kind != "single":
+            raise ValueError("an existing source index only applies to a single multicast")
+        flows[0]["src_idx"] = p["src_idx"]
+    return p
+
+
+# ------------------------------------------------------------------ routes
+@app.route("/")
+def index():
+    return render_template("mcroute_gui.html")
+
+
+@app.route("/classic")
+def classic():
+    """The previous page (separate Single / Multiple modes, port-search card)."""
+    return render_template("mcroute_gui_classic.html")
+
+
+@app.route("/api/topology")
+def topology():
+    t = Topology()
+    return jsonify(success=True, boxes=sorted(t.boxes.values(), key=lambda b: b["ip"]),
+                   links=[dict(a=a, pa=pa, b=b, pb=pb) for a, pa, b, pb in t.links])
+
+
+@app.route("/api/path")
+def path():
+    """Topology-only preview: no device is contacted."""
+    try:
+        t = Topology()
+        src, dst = request.args.get("from", ""), request.args.get("to", "")
+        in_port = _int_or_none(request.args.get("in_port"), "in port")
+        out_port = _int_or_none(request.args.get("out_port"), "out port")
+        hops = t.path(src, dst)
+        out = []
+        for n, (ip, i, o) in enumerate(hops):
+            if n == 0 and i is None:
+                i = in_port
+            if n == len(hops) - 1 and out_port is not None:
+                o = out_port
+            out.append(dict(ip=ip, in_port=i, out_port=o,
+                            model=t.boxes.get(ip, {}).get("model", "")))
+        return jsonify(success=True, hops=out)
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc))
+
+
+# ------------------------------------------------------------------ ports
+# One logged-in Box per router, kept between requests (a g3 login is ~1.6 s), and
+# its port numbers read once (that needs the crosspoint table, 1-6 s); labels and
+# states are then batched GETs of ~0.1 s (2026-11-09).  A failed call drops the
+# Box and retries once with a fresh login.
+_pool, _pool_lock = {}, threading.Lock()
+
+
+def _with_box(ip, fn):
+    with _pool_lock:
+        ent = _pool.setdefault(ip, {"box": None, "ports": None, "lock": threading.Lock()})
+    with ent["lock"]:
+        for attempt in (0, 1):
+            try:
+                if ent["box"] is None:
+                    ent["box"] = Box(ip)
+                if ent["ports"] is None:
+                    ent["ports"] = ent["box"].port_numbers()
+                return fn(ent["box"], ent["ports"])
+            except Exception:
+                ent["box"] = ent["ports"] = None
+                if attempt:
+                    raise
+
+
+def _box_arg(ip):
+    ip = (ip or "").strip()
+    if ip not in Topology().boxes:
+        raise ValueError("%s is not in boxes.csv" % (ip or "no box"))
+    return ip
+
+
+def _peers():
+    peers = {}
+    for a, pa, b, pb in Topology().links:
+        peers.setdefault(a, {})[pa] = "%s p%s" % (b, pb)
+        peers.setdefault(b, {})[pb] = "%s p%s" % (a, pa)
+    return peers
+
+
+def _read_labels(ip, peers):
+    """Every port's label on one box, for the port picker.  Read-only."""
+    try:
+        model, labels = _with_box(ip, lambda b, ports: (b.model, b.port_labels(ports)))
+        return dict(ip=ip, model=model, error=None, t=time.time(),
+                    ports=[dict(port=p, label=l, peer=peers.get(p, "")) for p, l in sorted(labels.items())])
+    except Exception as exc:
+        return dict(ip=ip, model="", ports=[], error=str(exc), t=time.time())
+
+
+@app.route("/api/ports")
+def ports():
+    """Port labels for the picker: ?box=<ip>, or every box in parallel.  Labels are
+    fresh on every call (~0.1 s a box once its session and port list are cached)."""
+    t = Topology()
+    box = (request.args.get("box") or "").strip()
+    if box and box not in t.boxes:
+        return jsonify(success=False, error="%s is not in boxes.csv" % box), 400
+    ips = [box] if box else sorted(t.boxes)
+    peers = _peers()
+    with ThreadPoolExecutor(max_workers=len(ips)) as ex:
+        res = list(ex.map(lambda ip: _read_labels(ip, peers.get(ip, {})), ips))
+    return jsonify(success=True, boxes=res)
+
+
+@app.route("/api/portlist")
+def portlist():
+    """Every port of one box: label, up/down, speed, rx/tx.  Read live, read-only."""
+    try:
+        ip = _box_arg(request.args.get("box"))
+        model, family, ps = _with_box(ip, lambda b, ports: (
+            b.model, b.family, b.ports_overview(speed_cfg=b.family == "exe", ports=ports)))
+        return jsonify(success=True, ip=ip, model=model, family=family, t=time.time(), ports=ps)
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc))
+
+
+def _audit(kind, ip, port, rec):
+    """Every change made from the ports panel is kept in runs/."""
+    os.makedirs(RUNS_DIR, exist_ok=True)
+    with open(os.path.join(RUNS_DIR, "%s_%s_%s_p%d.jsonl" % (
+            time.strftime("%Y%m%d_%H%M%S"), kind, ip, port)), "w", encoding="utf-8") as f:
+        f.write(json.dumps(dict(rec, t=time.time(), box=ip, port=port)) + "\n")
+
+
+@app.route("/api/portspeed", methods=["GET", "POST"])
+def portspeed():
+    """GET: one port's configured speed and its options.  POST {box, port, value}:
+    change it.  Shared equipment -- the page confirms first; refused while a route
+    run is going.  To or from Auto (g3) is written but takes effect only after a
+    card reboot, which is left to the user (needs_reboot in the reply)."""
+    try:
+        if request.method == "GET":
+            ip, port = _box_arg(request.args.get("box")), int(request.args.get("port"))
+            cur, opts = _with_box(ip, lambda b, _: b.port_speed_setting(port))
+            return jsonify(success=True, current=cur, options=[dict(value=v, label=l) for v, l in opts])
+        body = request.json or {}
+        ip, port, value = _box_arg(body.get("box")), int(body.get("port")), str(body.get("value"))
+        with _lock:
+            if JOB["running"]:
+                return jsonify(success=False, error="a route run is in progress"), 409
+
+        def change(b, _):
+            before_cfg, opts = b.port_speed_setting(port)
+            if value == before_cfg:
+                raise ValueError("p%s is already set to that speed" % port)
+            before = b.port_state(port)
+            after = b.set_port_speed(port, value)
+            return dict(opts), before_cfg, before, after
+        opts, before_cfg, before, after = _with_box(ip, change)
+        frm, to = opts.get(before_cfg, before_cfg), opts.get(value, value)
+        reboot = "auto" in (frm + to).lower()
+        _audit("portspeed", ip, port, dict(label=before.get("label"), speed_from=frm, speed_to=to,
+                                           read_back=after, needs_reboot=reboot, before=before))
+        return jsonify(success=True, current=after, ok=after == value, needs_reboot=reboot)
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc))
+
+
+@app.route("/api/portlabel", methods=["POST"])
+def portlabel():
+    """POST {box, port, label}: rename a port (g3 varid 303, exe 344)."""
+    try:
+        body = request.json or {}
+        ip, port = _box_arg(body.get("box")), int(body.get("port"))
+        text = (body.get("label") or "").strip()
+        if len(text) > 64:
+            raise ValueError("a label is at most 64 characters")
+
+        def change(b, _):
+            before = b.port_labels([port])[port]
+            return before, b.set_port_label(port, text)
+        before, after = _with_box(ip, change)
+        _audit("portlabel", ip, port, dict(label_from=before, label_to=text, read_back=after))
+        return jsonify(success=True, label=after, ok=after == text)
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc))
+
+
+@app.route("/api/run", methods=["POST"])
+def run():
+    try:
+        p = _params(request.json or {})
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    with _lock:
+        if JOB["running"]:
+            return jsonify(success=False, error="a run is already in progress"), 409
+        os.makedirs(RUNS_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        kind = ("undo" if p["undo"] else "route") + ("_live" if p["live"] else "_dry")
+        name = ("multi_%s+%d" % (p["mcast"], len(p["flows"]) - 1)
+                if p["kind"] == "multi" else p["mcast"])
+        logfile = os.path.join(RUNS_DIR, "%s_%s_%s.jsonl" % (stamp, name, kind))
+        JOB.update(id=JOB["id"] + 1, running=True, ok=None, events=[], params=p,
+                   logfile=logfile, stop=False)
+        job_id = JOB["id"]
+    try:
+        # nested, not **p: p has its own "kind" (single / multi), which would
+        # collide with the event kind
+        _add("params", params=p)
+        threading.Thread(target=_worker, args=(p,), daemon=True).start()
+    except Exception:
+        # never leave the server believing a run is in progress when none is
+        with _lock:
+            JOB["running"] = False
+        raise
+    return jsonify(success=True, id=job_id)
+
+
+@app.route("/api/stop", methods=["POST"])
+def stop():
+    """Stop a dry run.  Live runs are refused: stopping between writes would
+    skip the rollback and leave half a route on shared boxes."""
+    with _lock:
+        if not JOB["running"]:
+            return jsonify(success=False, error="no run in progress"), 409
+        if JOB["params"]["live"]:
+            return jsonify(success=False, error="a live run cannot be stopped"), 409
+        JOB["stop"] = True
+        if JOB.get("answered"):             # waiting on a question: let it go
+            JOB["answered"].set()
+    return jsonify(success=True)
+
+
+@app.route("/api/answer", methods=["POST"])
+def answer():
+    """The user's answer to the run's open question (another copy on the egress)."""
+    body = request.json or {}
+    choice = body.get("choice")
+    if choice not in CHOICES:
+        return jsonify(success=False, error="choice must be one of %s" % ", ".join(CHOICES)), 400
+    with _lock:
+        if not JOB.get("answered") or body.get("ask") != JOB.get("ask_seq"):
+            return jsonify(success=False, error="no question is waiting"), 409
+        JOB["answer"] = choice
+        JOB["answered"].set()
+    return jsonify(success=True)
+
+
+@app.route("/api/run")
+def run_status():
+    since = int(request.args.get("since", 0))
+    with _lock:
+        return jsonify(success=True, id=JOB["id"], running=JOB["running"],
+                       ok=JOB["ok"], params=JOB["params"],
+                       events=JOB["events"][since:])
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=5050)
+    a = ap.parse_args()
+    print("mcroute GUI on http://%s:%d" % (a.host, a.port))
+    # No reloader: a code reload mid-run would kill the worker between writes.
+    app.run(host=a.host, port=a.port, debug=False, threaded=True)

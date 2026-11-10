@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# per-run logs and audit records -- local lab history, not source
+runs/
+# generated knowledge graph
+graphify-out/

@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Multicast Router</title>
+<style>
+    :root {
+        --bg: #0d0f12; --panel: #161a1f; --panel-2: #1d2228; --line: #2b323a;
+        --text: #e3e7eb; --muted: #8a949e; --accent: #2f8cff;
+        --ok: #2fbf71; --warn: #e6b422; --bad: #e5484d; --plan: #7aa7ff; --undo: #a78bfa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', Tahoma, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; min-height: 100vh; }
+    header { display: flex; align-items: center; gap: 14px; padding: 12px 22px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    header h1 { font-size: 17px; font-weight: 600; }
+    header a { color: var(--muted); font-size: 12px; margin-left: auto; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); color: var(--muted); }
+    .badge.live { color: #fff; background: var(--bad); border-color: var(--bad); }
+
+    main { display: grid; grid-template-columns: 560px 1fr; gap: 18px; padding: 18px 22px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+    .lbl { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    input, select, textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 6px;
+        padding: 7px 9px; font-size: 13.5px; font-family: inherit; font-variant-numeric: tabular-nums; }
+    textarea { font-family: Consolas, monospace; font-size: 12px; resize: vertical; }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+    input::placeholder { color: #5d6670; }
+    input.bad { border-color: var(--bad); }
+    button { font-family: inherit; font-size: 13.5px; cursor: pointer; border-radius: 6px; border: 1px solid var(--line);
+        background: var(--panel-2); color: var(--text); padding: 8px 14px; }
+    button:hover:not(:disabled) { border-color: #4a5560; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.link { background: none; border: 0; color: var(--muted); padding: 4px 6px; font-size: 12.5px; }
+    button.link:hover:not(:disabled) { color: var(--text); }
+    .i { display: inline-block; width: 14px; height: 14px; line-height: 14px; border-radius: 50%; border: 1px solid var(--muted);
+         color: var(--muted); font-size: 10px; text-align: center; cursor: help; font-style: normal; vertical-align: 1px; margin-left: 3px; }
+
+    /* route line */
+    .route { display: grid; grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr); gap: 8px; align-items: end; margin-bottom: 16px; }
+    .route .pair { display: grid; grid-template-columns: minmax(0, 1fr) 86px; gap: 6px; }
+    .route .arrow { text-align: center; color: var(--muted); padding-bottom: 7px; }
+
+    /* stream table */
+    .grid { display: grid; grid-template-columns: minmax(120px, 1.25fr) minmax(108px, 1fr) 82px 64px 22px; gap: 5px; align-items: center; }
+    .grid.head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    #rows { display: flex; flex-direction: column; gap: 5px; max-height: 320px; overflow-y: auto; }
+    #rows input { padding: 6px 7px; font-size: 12.5px; }
+    #rows .x { padding: 0; border: 0; background: none; color: var(--muted); font-size: 16px; }
+    .row-tools { display: flex; gap: 4px; margin: 6px 0 10px -6px; }
+    #paste { display: none; margin-bottom: 10px; }
+    #paste.show { display: block; }
+    #paste .bar { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+
+    details.opts { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 8px 0; margin-bottom: 14px; }
+    details.opts summary { cursor: pointer; font-size: 12.5px; color: var(--muted); list-style: none; }
+    details.opts summary::before { content: '▸ '; }
+    details.opts[open] summary::before { content: '▾ '; }
+    .opts-body { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 13px; grid-column: 1 / -1; }
+    .check input { width: auto; }
+
+    .actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .actions .go { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .actions .rm { color: #ff8a8d; border-color: rgba(229, 72, 77, .55); }
+
+    /* port picker */
+    #pick { position: absolute; z-index: 20; display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0,0,0,.45); min-width: 280px; max-width: 420px; max-height: 300px; overflow: auto; font-size: 12.5px; }
+    #pick.show { display: block; }
+    #pick .it { display: grid; grid-template-columns: 46px 1fr; gap: 6px; padding: 5px 10px; cursor: pointer; }
+    #pick .it.on, #pick .it:hover { background: var(--panel-2); }
+    #pick .it .p { font-variant-numeric: tabular-nums; color: var(--muted); }
+    #pick .it .peer { color: var(--muted); font-size: 11px; }
+    #pick .note { padding: 6px 10px; color: var(--muted); }
+    #pick .foot { display: flex; justify-content: space-between; padding: 4px 6px; border-top: 1px solid var(--line); position: sticky; bottom: 0; background: var(--panel); }
+    #pick mark { background: rgba(47, 140, 255, .35); color: inherit; border-radius: 2px; }
+
+    /* progress */
+    .progress-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+    .progress-head .title { font-weight: 600; }
+    .progress-head .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+    .bar { height: 6px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
+    .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .35s ease; }
+    .bar.ok > div { background: var(--ok); }
+    .bar.bad > div { background: var(--bad); }
+    .banner { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 13px; display: none; }
+    .banner.show { display: block; }
+    .banner.ok { background: rgba(47, 191, 113, .12); border: 1px solid var(--ok); }
+    .banner.bad { background: rgba(229, 72, 77, .12); border: 1px solid var(--bad); }
+    .banner.plan { background: rgba(122, 167, 255, .10); border: 1px solid var(--plan); }
+
+    .chain { display: flex; align-items: stretch; overflow-x: auto; padding: 18px 2px 8px; }
+    .endcap { flex: 0 0 auto; align-self: center; font-size: 11px; color: var(--muted); text-align: center; width: 52px; }
+    .link { flex: 1 1 44px; min-width: 44px; align-self: center; position: relative; height: 2px; background: var(--line); }
+    .link.lit { background: var(--ok); }
+    .link .port { position: absolute; top: -18px; font-size: 11px; color: var(--muted); }
+    .link .port.l { left: 2px; } .link .port.r { right: 2px; }
+    .hop { flex: 0 1 156px; min-width: 132px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); padding: 10px 12px; }
+    .hop .n { font-size: 11px; color: var(--muted); }
+    .hop .ip { font-weight: 600; margin: 2px 0; font-variant-numeric: tabular-nums; }
+    .hop .model { font-size: 11px; color: var(--muted); min-height: 15px; }
+    .hop .state { margin-top: 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .hop .detail { font-size: 12px; margin-top: 3px; min-height: 16px; word-break: break-word; }
+    .hop.active, .cell.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(47, 140, 255, .25); }
+    .hop.active .state { color: var(--accent); }
+    .hop.ok, .cell.ok { border-color: var(--ok); background: rgba(47, 191, 113, .08); }
+    .hop.ok .state, .cell.ok .st { color: var(--ok); }
+    .hop.warn, .cell.warn { border-color: var(--warn); background: rgba(230, 180, 34, .08); }
+    .hop.warn .state, .cell.warn .st { color: var(--warn); }
+    .hop.bad, .cell.bad { border-color: var(--bad); background: rgba(229, 72, 77, .10); }
+    .hop.bad .state, .cell.bad .st { color: var(--bad); }
+    .hop.plan, .cell.plan { border-style: dashed; border-color: var(--plan); }
+    .hop.plan .state, .cell.plan .st { color: var(--plan); }
+    .hop.undo, .cell.undo { border-color: var(--undo); }
+    .hop.undo .state, .cell.undo .st { color: var(--undo); }
+    .rolled { border-color: var(--warn) !important; }
+    .rolled .st, .hop.rolled .state { color: var(--warn) !important; }
+    .empty { color: var(--muted); padding: 26px 0; text-align: center; }
+
+    .matrix-wrap { margin-top: 12px; overflow: auto; max-height: 340px; border: 1px solid var(--line); border-radius: 8px; }
+    table.matrix { border-collapse: separate; border-spacing: 4px; width: 100%; font-size: 12px; }
+    .matrix th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; text-align: left; padding: 6px; white-space: nowrap; }
+    .matrix td.flow { white-space: nowrap; padding: 4px 6px; }
+    .matrix td.flow .l { font-weight: 600; }
+    .matrix td.flow .mc { color: var(--muted); font-size: 11px; }
+    .matrix td.flow.bad .l { color: var(--bad); }
+    .cell { border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel-2); min-width: 104px; white-space: nowrap; }
+    .cell .st { font-weight: 600; font-size: 11px; color: var(--muted); }
+    .cell .dt { font-size: 11px; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+
+    .ask { display: none; margin-top: 12px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--warn); background: rgba(230, 180, 34, .08); font-size: 13px; }
+    .ask.show { display: block; }
+    .ask h3 { font-size: 14px; margin-bottom: 6px; }
+    .ask table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; width: 100%; }
+    .ask th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+    .ask td { padding: 4px 8px; }
+    .ask .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+    .ask .choices button { text-align: left; }
+    .ask .choices button span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+    details.logbox { margin-top: 12px; }
+    details.logbox summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+    .log { margin-top: 6px; background: #090b0d; border: 1px solid var(--line); border-radius: 8px; height: 280px; overflow: auto; padding: 10px 12px;
+           font-family: Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: pre-wrap; color: #b8c2cc; }
+    .log .e { color: #ff8a8d; } .log .w { color: var(--warn); } .log .g { color: #7fdca6; }
+    .right { min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+
+    /* ports viewer */
+    .pv-head { display: grid; grid-template-columns: minmax(170px, 260px) 1fr auto auto; gap: 8px; align-items: center; }
+    .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+    .seg button { border: 0; border-radius: 0; padding: 6px 10px; font-size: 12.5px; background: var(--panel-2); color: var(--muted); }
+    .seg button.on { background: #2a323b; color: var(--text); }
+    .pv-meta { font-size: 12px; color: var(--muted); margin: 8px 0 6px; }
+    .pv-meta .u { color: var(--ok); } .pv-meta .d { color: var(--bad); }
+    .pv-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+    table.pv { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .pv th { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--muted); font-weight: 600; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    .pv td { padding: 5px 8px; border-bottom: 1px solid var(--panel-2); font-variant-numeric: tabular-nums; }
+    .pv tr.up td:first-child { border-left: 3px solid var(--ok); }
+    .pv tr.down td:first-child { border-left: 3px solid var(--bad); }
+    .pv .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+    .pv tr.up .dot { background: var(--ok); } .pv tr.down .dot { background: var(--bad); }
+    .pv tr.up .st { color: var(--ok); } .pv tr.down .st { color: #ff8a8d; }
+    .pv td.lbl { color: var(--text); word-break: break-word; }
+    .pv td.num { text-align: right; color: var(--muted); white-space: nowrap; }
+    .pv .spd { cursor: pointer; border-bottom: 1px dashed #4a5560; }
+    .pv .spd:hover { color: var(--accent); }
+    .pv .edit { display: flex; gap: 4px; align-items: center; }
+    .pv .edit select { width: auto; padding: 3px 6px; font-size: 12px; }
+    .pv .edit button { padding: 3px 8px; font-size: 12px; }
+    @media (max-width: 1150px) { main { grid-template-columns: 1fr; padding: 16px; } }
+</style>
+</head>
+<body>
+<header>
+    <h1>Multicast Router</h1>
+    <span class="badge" id="badge">IDLE</span>
+    <a href="/classic">classic page</a>
+</header>
+
+<main>
+    <section class="card">
+        <!-- where the streams enter and leave -->
+        <div class="route">
+            <div>
+                <div class="lbl">From <i class="i" title="Box where the streams enter the fabric, and the port they arrive on (default for rows with no In).">i</i></div>
+                <div class="pair"><select id="src-box"></select><input id="in-port" placeholder="port" autocomplete="off"></div>
+            </div>
+            <div class="arrow">→</div>
+            <div>
+                <div class="lbl">To <i class="i" title="Box the streams must reach, and the port they leave by (default for rows with no Out). No port = mapped on that box, sent out nowhere.">i</i></div>
+                <div class="pair"><select id="dst-box"></select><input id="out-port" placeholder="port" autocomplete="off"></div>
+            </div>
+        </div>
+
+        <!-- one row per stream -->
+        <div class="grid head">
+            <span>Multicast</span>
+            <span>Source <i class="i" title="Sender IP. Leave blank: read from source discovery. Needed only when a hop has to add the stream by hand.">i</i></span>
+            <span>In <i class="i" title="Port it arrives on at the From box, or an existing mapping there: idx 165. Blank = the From port.">i</i></span>
+            <span>Out <i class="i" title="Port it leaves by on the To box. Blank = the To port.">i</i></span>
+            <span></span>
+        </div>
+        <div id="rows"></div>
+        <div class="row-tools">
+            <button class="link" onclick="addRow(); focusLast()">+ Stream</button>
+            <button class="link" onclick="togglePaste()">Paste list</button>
+            <button class="link" onclick="setRows([{}])">Clear</button>
+        </div>
+        <div id="paste">
+            <textarea id="paste-text" rows="5" placeholder="239.168.254.1, 10.10.20.254, 126, 2&#10;239.168.253.1, , idx 165, 2&#10;one per line: multicast, source, in, out (or the --flows CSV)"></textarea>
+            <div class="bar"><button class="link" onclick="togglePaste()">Cancel</button><button onclick="applyPaste()">Add rows</button></div>
+        </div>
+
+        <details class="opts" id="opts">
+            <summary id="opts-sum">Options</summary>
+            <div class="opts-body">
+                <div><div class="lbl">VLAN <i class="i" title="Only for mappings the tool adds. Blank = what the other sources on that port use (IPX edge 0, NATX links 1).">i</i></div><input id="vlan" type="number" placeholder="auto"></div>
+                <div><div class="lbl">Expected Kbps <i class="i" title="Total rate, so the egress headroom check (80%) works before any traffic is measured. Blank = measured at the previous hop.">i</i></div><input id="bitrate" type="number" placeholder="measured"></div>
+                <label class="check"><input type="checkbox" id="atomic"> All or nothing <i class="i" title="If any stream fails, roll every stream back (use for a 2110 source). Off: only the failed ones are rolled back.">i</i></label>
+            </div>
+        </details>
+
+        <div class="actions">
+            <button id="btn-dry" onclick="start(false, false)" title="Read every box on the path and show what would change. Writes nothing.">Dry run</button>
+            <button id="btn-go" class="go" onclick="start(true, false)" title="Write the route to the routers (asks first).">Route</button>
+            <button id="btn-rm" class="rm" onclick="start(true, true)" title="Un-route on every hop and delete the mappings (asks first).">Remove</button>
+        </div>
+    </section>
+
+    <section class="right">
+        <div class="card">
+            <div class="progress-head"><span class="title" id="run-title">Path</span><span class="count" id="run-count"></span></div>
+            <div class="bar" id="bar"><div></div></div>
+            <div class="chain" id="chain"><div class="empty">Pick From and To.</div></div>
+            <div class="matrix-wrap" id="matrix-wrap" style="display:none"><table class="matrix" id="matrix"></table></div>
+            <div class="ask" id="ask"></div>
+            <div class="banner" id="banner"></div>
+            <details class="logbox" id="logbox"><summary>Log</summary><div class="log" id="log"></div></details>
+        </div>
+
+        <div class="card">
+            <div class="pv-head">
+                <select id="pv-box"><option value="">Ports of… pick a router</option></select>
+                <input id="pv-q" placeholder="filter: port or label" autocomplete="off">
+                <div class="seg" id="pv-seg"><button data-f="all" class="on">All</button><button data-f="up">Up</button><button data-f="down">Down</button></div>
+                <button class="link" onclick="loadPortList()" title="Read the ports again">↻</button>
+            </div>
+            <div class="pv-meta" id="pv-meta">Up ports in green, down in red. Click a speed to change it.</div>
+            <div class="pv-wrap" id="pv-wrap" style="display:none"><table class="pv" id="pv"></table></div>
+        </div>
+    </section>
+</main>
+<div id="pick"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let hops = [], hopMeta = [], flowList = [], cells = [], flowFailed = [];
+let polling = null, since = 0, running = false, runLive = false, runUndo = false, stopping = false, stopped = false;
+let topo = {boxes: []};
+
+async function api(url, body) {
+    const opts = body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)};
+    const r = await fetch(url, opts);
+    const j = await r.json().catch(() => ({success: false, error: `HTTP ${r.status}`}));
+    if (!j.success) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+
+// ---------------------------------------------------------------- cells
+// In: "126" / "p126" = port, "idx 165" / "#165" / "i165" = existing mapping.
+function parseIn(v) {
+    v = (v || '').trim();
+    if (!v) return {};
+    let m = v.match(/^(?:idx|#|i)\s*(\d+)$/i);
+    if (m) return {src_idx: m[1]};
+    m = v.match(/^p?\s*(\d+)$/i);
+    return m ? {in_port: m[1]} : {error: true};
+}
+function parsePort(v) {
+    v = (v || '').trim();
+    if (!v) return '';
+    const m = v.match(/^p?\s*(\d+)$/i);
+    return m ? m[1] : null;
+}
+
+// ---------------------------------------------------------------- rows
+function addRow(f = {}) {
+    const row = document.createElement('div');
+    row.className = 'grid';
+    const inText = f.src_idx ? `idx ${f.src_idx}` : (f.in_port ?? '');
+    row.innerHTML = `
+        <input class="c-mc" placeholder="239.x.x.x" value="${esc(f.mcast)}">
+        <input class="c-src" placeholder="auto" value="${esc(f.srcip)}">
+        <input class="c-in" autocomplete="off" value="${esc(inText)}">
+        <input class="c-out" autocomplete="off" value="${esc(f.out_port ?? '')}">
+        <button class="x" title="Remove row">×</button>`;
+    row.querySelector('.x').onclick = () => { row.remove(); if (!$('rows').children.length) addRow(); changed(); };
+    row.querySelectorAll('input').forEach(i => i.addEventListener('input', () => { i.classList.remove('bad'); changed(); }));
+    attachPicker(row.querySelector('.c-in'), () => $('src-box').value, true);
+    attachPicker(row.querySelector('.c-out'), () => $('dst-box').value, false);
+    $('rows').appendChild(row);
+    placeholders();
+}
+function focusLast() { const r = $('rows').lastElementChild; if (r) r.querySelector('.c-mc').focus(); }
+function setRows(list) { $('rows').innerHTML = ''; (list.length ? list : [{}]).forEach(addRow); changed(); }
+function readRows() {
+    return [...$('rows').children].map(r => {
+        const v = c => r.querySelector(c).value.trim();
+        const inn = parseIn(v('.c-in'));
+        return {mcast: v('.c-mc'), srcip: v('.c-src'), in_port: inn.in_port || '', src_idx: inn.src_idx || '',
+                out_port: parsePort(v('.c-out')) ?? '', label: v('.c-mc'), _row: r, _bad: inn.error || parsePort(v('.c-out')) === null};
+    });
+}
+function placeholders() {
+    const ip = parsePort($('in-port').value), op = parsePort($('out-port').value);
+    document.querySelectorAll('#rows .c-in').forEach(i => i.placeholder = ip ? `p${ip}` : 'port / idx');
+    document.querySelectorAll('#rows .c-out').forEach(i => i.placeholder = op ? `p${op}` : 'port');
+}
+
+function togglePaste() { $('paste').classList.toggle('show'); if ($('paste').classList.contains('show')) $('paste-text').focus(); }
+function applyPaste() {
+    const isMc = s => /^2(2[4-9]|3\d)\.\d+\.\d+\.\d+$/.test(s);
+    const rows = [];
+    $('paste-text').value.split(/\r?\n/).forEach(line => {
+        const t = line.split(/[,\t;]/).map(s => s.trim());
+        if (!t.length || line.trim().startsWith('#')) return;
+        if (isMc(t[0])) {
+            const inn = parseIn(t[2]);
+            rows.push({mcast: t[0], srcip: t[1] === '-' ? '' : t[1] || '', in_port: inn.in_port, src_idx: inn.src_idx, out_port: parsePort(t[3]) || ''});
+        } else if (isMc(t[1])) {      // --flows CSV: label,mcast,srcip,in_port,out_port,src_idx
+            rows.push({mcast: t[1], srcip: t[2] || '', in_port: parsePort(t[3]) || '', out_port: parsePort(t[4]) || '', src_idx: parsePort(t[5]) || ''});
+        }
+    });
+    if (!rows.length) return showBanner('bad', 'No multicast found in the pasted lines.');
+    const keep = readRows().filter(r => r.mcast);
+    setRows([...keep, ...rows]);
+    $('paste-text').value = '';
+    togglePaste();
+}
+
+function optsSummary() {
+    const v = $('vlan').value, k = $('bitrate').value;
+    $('opts-sum').textContent = `Options · VLAN ${v || 'auto'} · rate ${k ? k + ' Kbps' : 'measured'} · ${$('atomic').checked ? 'all or nothing' : 'best effort'}`;
+}
+
+// ---------------------------------------------------------------- port picker
+// Click a port field: that box's ports with their labels (one read-only read,
+// cached).  Type a number or any words of the label to filter.
+const portCache = {};
+let pickFor = null, pickItems = [], pickOn = 0;
+
+function portsOf(ip, refresh = false) {
+    if (!ip) return Promise.resolve({ports: []});
+    if (!portCache[ip] || refresh) {
+        portCache[ip] = api(`/api/ports?box=${encodeURIComponent(ip)}${refresh ? '&refresh=1' : ''}`)
+            .then(r => r.boxes[0])
+            .catch(e => ({ports: [], error: e.message}));
+    }
+    return portCache[ip];
+}
+
+function mark(text, words) {
+    if (!words.length) return esc(text);
+    const re = new RegExp('(' + words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+    return String(text).split(re).map((p, i) => i % 2 ? `<mark>${esc(p)}</mark>` : esc(p)).join('');
+}
+
+function attachPicker(input, boxOf, idxOk) {
+    input.addEventListener('focus', () => openPick(input, boxOf, idxOk));
+    input.addEventListener('click', () => { if (!pickFor || pickFor.input !== input) openPick(input, boxOf, idxOk); });
+    input.addEventListener('input', () => { if (pickFor && pickFor.input === input) drawPick(); });
+    input.addEventListener('blur', () => setTimeout(() => { if (pickFor && pickFor.input === input) closePick(); }, 150));
+    input.addEventListener('keydown', e => {
+        if (!pickFor || pickFor.input !== input || !$('pick').classList.contains('show')) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            pickOn = Math.max(0, Math.min(pickItems.length - 1, pickOn + (e.key === 'ArrowDown' ? 1 : -1)));
+            drawPick(false); e.preventDefault();
+        } else if (e.key === 'Enter' && pickItems[pickOn]) { choose(pickItems[pickOn].port); e.preventDefault(); }
+        else if (e.key === 'Escape') closePick();
+    });
+}
+
+async function openPick(input, boxOf, idxOk) {
+    pickFor = {input, box: boxOf(), idxOk};
+    const r = input.getBoundingClientRect();
+    Object.assign($('pick').style, {left: `${r.left + scrollX}px`, top: `${r.bottom + scrollY + 3}px`});
+    $('pick').innerHTML = `<div class="note">Reading port labels of ${esc(pickFor.box)}…</div>`;
+    $('pick').classList.add('show');
+    pickFor.data = await portsOf(pickFor.box);
+    if (pickFor && pickFor.input === input) drawPick();
+}
+
+function drawPick(filter = true) {
+    const d = pickFor.data;
+    if (!d) return;
+    const q = pickFor.input.value.trim().toLowerCase();
+    if (filter) pickOn = 0;
+    if (pickFor.idxOk && /^(idx|#|i\d)/.test(q)) { closePick(); return; }      // typing an index
+    const words = q.replace(/^p(?=\d)/, '').split(/\s+/).filter(Boolean);
+    pickItems = d.ports.filter(p => {
+        const hay = `${p.port} ${p.label} ${p.peer}`.toLowerCase();
+        return words.every(w => /^\d+$/.test(w) && words.length === 1 ? String(p.port).startsWith(w) || hay.includes(w) : hay.includes(w));
+    });
+    let h = d.error ? `<div class="note" style="color:#ff8a8d">${esc(d.error)}</div>` : '';
+    h += pickItems.slice(0, 150).map((p, k) => `<div class="it${k === pickOn ? ' on' : ''}" onmousedown="choose(${p.port})">` +
+        `<span class="p">p${p.port}</span><span>${p.label ? mark(p.label, words) : '<span class="peer">(no label)</span>'}` +
+        (p.peer ? `<div class="peer">to ${mark(p.peer, words)}</div>` : '') + `</span></div>`).join('');
+    if (!pickItems.length && !d.error) h += `<div class="note">No port matches${pickFor.idxOk ? ' (type idx 165 for an existing mapping)' : ''}.</div>`;
+    h += `<div class="foot"><span class="note" style="padding:2px 4px">${d.ports.length} ports${pickFor.idxOk ? ' · or type idx N' : ''}</span>` +
+         `<button class="link" onmousedown="event.preventDefault(); refreshPick()">Re-read labels</button></div>`;
+    $('pick').innerHTML = h;
+    const on = $('pick').querySelector('.it.on');
+    if (on) on.scrollIntoView({block: 'nearest'});
+}
+
+async function refreshPick() {
+    if (!pickFor) return;
+    $('pick').innerHTML = `<div class="note">Reading port labels of ${esc(pickFor.box)}…</div>`;
+    pickFor.data = await portsOf(pickFor.box, true);
+    drawPick();
+}
+function choose(port) {
+    if (!pickFor) return;
+    pickFor.input.value = port;
+    pickFor.input.classList.remove('bad');
+    pickFor.input.dispatchEvent(new Event('input'));
+    pickFor.input.dispatchEvent(new Event('change'));
+    closePick();
+}
+function closePick() { $('pick').classList.remove('show'); pickFor = null; }
+
+// ---------------------------------------------------------------- form state
+const FIELDS = ['src-box', 'in-port', 'dst-box', 'out-port', 'vlan', 'bitrate'];
+function save() {
+    try {
+        const v = Object.fromEntries(FIELDS.map(f => [f, $(f).value]));
+        v.atomic = $('atomic').checked;
+        v.rows = readRows().map(({mcast, srcip, in_port, src_idx, out_port}) => ({mcast, srcip, in_port, src_idx, out_port}));
+        localStorage.setItem('mcroute-v2', JSON.stringify(v));
+    } catch (e) { /* storage blocked */ }
+}
+function restore() {
+    let v = {};
+    try { v = JSON.parse(localStorage.getItem('mcroute-v2') || '{}'); } catch (e) { /* ignore */ }
+    FIELDS.forEach(f => { if (v[f] !== undefined && v[f] !== '') $(f).value = v[f]; });
+    $('atomic').checked = !!v.atomic;
+    setRows(Array.isArray(v.rows) ? v.rows : []);
+}
+
+let previewTimer = null;
+function changed() {
+    placeholders();
+    optsSummary();
+    save();
+    if (!running) { clearTimeout(previewTimer); previewTimer = setTimeout(previewPath, 300); }
+}
+
+function body(live, undo) {
+    const rows = readRows().filter(r => r.mcast);
+    const bad = rows.filter(r => r._bad);
+    bad.forEach(r => r._row.querySelectorAll('.c-in, .c-out').forEach(i => i.classList.add('bad')));
+    const ip = parsePort($('in-port').value), op = parsePort($('out-port').value);
+    if (ip === null) $('in-port').classList.add('bad');
+    if (op === null) $('out-port').classList.add('bad');
+    if (bad.length || ip === null || op === null) throw new Error('Ports are numbers (2 or p2); In can also be idx 165.');
+    return {
+        kind: 'multi',
+        flows: rows.map(({mcast, srcip, in_port, src_idx, out_port}) => ({mcast, srcip, in_port, src_idx, out_port, label: mcast})),
+        srcip: '', src_box: $('src-box').value, in_port: ip, dst_box: $('dst-box').value, out_port: op,
+        src_idx: '', vlan: $('vlan').value, bitrate: $('bitrate').value, atomic: $('atomic').checked, live, undo,
+    };
+}
+// rows as the run sees them: blank cells take the From / To ports
+const resolved = b => b.flows.map(f => ({...f, in_port: f.in_port || (f.src_idx ? '' : b.in_port), out_port: f.out_port || b.out_port}));
+function portText(f) {
+    const a = f.src_idx ? `idx ${f.src_idx}` : f.in_port ? `p${f.in_port}` : '';
+    const b = f.out_port ? `p${f.out_port}` : '';
+    return a || b ? `${a || 'in'} → ${b || 'end'}` : '';
+}
+
+// ---------------------------------------------------------------- buttons
+function sync() {
+    $('btn-dry').textContent = running && !runLive ? (stopping ? 'Stopping…' : 'Stop') : 'Dry run';
+    $('btn-dry').disabled = running && (runLive || stopping);
+    $('btn-go').disabled = running;
+    $('btn-rm').disabled = running;
+    $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : 'IDLE';
+    $('badge').classList.toggle('live', running && runLive);
+}
+
+// ---------------------------------------------------------------- views
+function resetView(newHops, flows) {
+    hops = newHops; flowList = flows;
+    hopMeta = hops.map(h => ({model: h.model || ''}));
+    cells = flows.map(() => hops.map(() => ({})));
+    flowFailed = flows.map(() => false);
+}
+const DONE = ['ok', 'warn', 'plan', 'undo'];
+
+function hopSummary(n) {
+    const col = cells.map(r => r[n] || {});
+    const total = col.length;
+    const by = c => col.filter(x => (x.cls || '').split(' ')[0] === c).length;
+    const ok = by('ok'), warn = by('warn'), plan = by('plan'), undo = by('undo'), bad = by('bad');
+    const rolled = col.filter(x => (x.cls || '').includes('rolled')).length;
+    const active = hopMeta[n] && hopMeta[n].active;
+    let cls = '', state = 'PENDING', detail = '';
+    if (bad || (hopMeta[n] && hopMeta[n].failed)) { cls = 'bad'; state = 'FAILED'; }
+    else if (rolled) { cls = 'rolled'; state = 'ROLLED BACK'; }
+    else if (active) { cls = 'active'; state = hopMeta[n].step || 'CHECKING'; }
+    else if (ok + warn === total && total) { cls = warn ? 'warn' : 'ok'; state = col[0].state || 'ROUTED'; }
+    else if (plan + ok === total && plan) { cls = 'plan'; state = 'PLANNED'; }
+    else if (undo === total && total) { cls = 'undo'; state = col[0].state || 'REMOVED'; }
+    if (total === 1) {
+        if (col[0].state && !active) state = col[0].state;
+        detail = col[0].detail || '';
+    } else if (ok + warn + plan + undo + bad) {
+        detail = `${ok + warn + plan + undo} / ${total} streams` + (warn ? ` · ${warn} no traffic` : '') + (bad ? ` · ${bad} failed` : '');
+    } else if (active) detail = `${total} streams`;
+    return {cls, state, detail};
+}
+
+function render() {
+    if (!hops.length) { $('chain').innerHTML = '<div class="empty">No path.</div>'; $('matrix-wrap').style.display = 'none'; return; }
+    const many = flowList.length > 1;
+    let h = `<div class="endcap">in<br>${hops[0].in_port ? 'port ' + hops[0].in_port : many ? 'per row' : '(idx)'}</div>`;
+    hops.forEach((hp, n) => {
+        const s = hopSummary(n), lit = s.cls === 'ok' || s.cls === 'warn', last = n === hops.length - 1;
+        h += `<div class="link${lit ? ' lit' : ''}">` + (hp.in_port ? `<span class="port r">p${hp.in_port}</span>` : '') + `</div>`;
+        h += `<div class="hop ${s.cls}"><div class="n">hop ${n + 1}</div><div class="ip">${hp.ip}</div>` +
+             `<div class="model">${esc(hopMeta[n].model || '')}</div><div class="state">${esc(s.state)}</div><div class="detail">${esc(s.detail)}</div></div>`;
+        if (!last || hp.out_port) h += `<div class="link${lit && (!last || s.cls === 'ok') ? ' lit' : ''}">` + (hp.out_port ? `<span class="port l">p${hp.out_port}</span>` : '') + `</div>`;
+    });
+    const lastHop = hops[hops.length - 1];
+    if (lastHop.out_port) h += `<div class="endcap">out<br>port ${lastHop.out_port}</div>`;
+    else if (many && flowList.some(f => f.out_port)) h += `<div class="endcap">out<br>per row</div>`;
+    $('chain').innerHTML = h;
+
+    if (many) {
+        let t = '<tr><th>Stream</th>' + hops.map((hp, n) => `<th>hop ${n + 1} · ${hp.ip}</th>`).join('') + '</tr>';
+        flowList.forEach((f, k) => {
+            t += `<tr><td class="flow${flowFailed[k] ? ' bad' : ''}"><div class="l">${esc(f.label || f.mcast)}</div><div class="mc">${esc(portText(f))}</div></td>`;
+            hops.forEach((hp, n) => {
+                const c = cells[k][n] || {};
+                t += `<td><div class="cell ${c.cls || ''}" title="${esc(c.detail || '')}"><div class="st">${esc(c.state || '·')}</div><div class="dt">${esc(c.detail || '')}</div></div></td>`;
+            });
+            t += '</tr>';
+        });
+        $('matrix').innerHTML = t;
+        $('matrix-wrap').style.display = 'block';
+    } else $('matrix-wrap').style.display = 'none';
+
+    const total = flowList.length * hops.length;
+    const done = cells.flat().filter(c => c && DONE.includes((c.cls || '').split(' ')[0])).length;
+    const failed = cells.flat().some(c => c && (c.cls || '').startsWith('bad')) || hopMeta.some(m => m.failed);
+    $('bar').firstElementChild.style.width = (total ? done / total * 100 : 0) + '%';
+    $('bar').className = 'bar' + (failed ? ' bad' : done === total && total ? ' ok' : '');
+    $('run-count').textContent = many ? `${done} / ${total} stream-hops · ${hops.length} hops` : `${done} / ${hops.length} hops`;
+}
+
+async function previewPath() {
+    const src = $('src-box').value, dst = $('dst-box').value;
+    if (!src || !dst) return;
+    let b;
+    try { b = body(false, false); } catch (e) { return; }
+    const q = new URLSearchParams({from: src, to: dst, in_port: b.in_port || '', out_port: b.out_port || ''});
+    try {
+        const r = await api('/api/path?' + q);
+        if (running) return;
+        const rows = resolved(b);
+        if (rows.length) {
+            const one = xs => new Set(xs).size === 1 ? xs[0] : '';
+            r.hops[0].in_port = one(rows.map(f => f.src_idx ? '' : String(f.in_port || ''))) || null;
+            r.hops[r.hops.length - 1].out_port = one(rows.map(f => String(f.out_port || ''))) || null;
+        }
+        resetView(r.hops, rows.length ? rows : [{label: '', mcast: ''}]);
+        $('run-title').textContent = `Path · ${hops.length} hop${hops.length === 1 ? '' : 's'}` + (rows.length > 1 ? ` · ${rows.length} streams` : '');
+        $('run-count').textContent = '';
+        hideBanner();
+        render();
+    } catch (e) {
+        resetView([], []);
+        $('run-title').textContent = 'No path';
+        render();
+        showBanner('bad', esc(e.message));
+    }
+}
+
+// ---------------------------------------------------------------- run
+const fmtRate = k => k == null ? '' : k >= 1000 ? (k / 1000).toFixed(1) + ' Mbps' : k + ' Kbps';
+function setCell(k, n, patch) { if (cells[k]) cells[k][n] = {...(cells[k][n] || {}), ...patch}; }
+const activeFlows = () => flowList.map((_, k) => k).filter(k => !flowFailed[k]);
+
+function applyEvent(ev) {
+    switch (ev.kind) {
+        case 'log': {
+            const l = ev.line;
+            logLine(l, /FAILED|ERROR|!!|NO TRAFFIC|DOWN|NO HEADROOM/.test(l) ? 'e' : /other copy|WOULD|would/.test(l) ? 'w' : /ROUTED|ADDED|bandwidth \d/.test(l) ? 'g' : '');
+            const n = hopMeta.findIndex(m => m.active);
+            if (n >= 0) {
+                if (/ADDED, read back|mapped already/.test(l)) hopMeta[n].step = 'MAPPING';
+                else if (/crosspoint idx .* : (ROUTED|ALREADY|WOULD ROUTE)/.test(l)) hopMeta[n].step = runLive ? 'VERIFYING BITRATE' : 'CHECKED';
+                const m = l.match(/(?:ADDED, read back|mapped already): idx (\d+).*vlan (\d+)(?:.*filter (\w+))?/);
+                if (m && flowList.length === 1) setCell(0, n, {detail: `idx ${m[1]} · vlan ${m[2]}${m[3] ? ' · igmp ' + m[3] : ''}`});
+                render();
+            }
+            return;
+        }
+        case 'params': return;
+        case 'path':
+            resetView(ev.hops.map((h, n) => ({...h, model: (hops[n] && hops[n].ip === h.ip) ? hops[n].model : ''})), ev.flows || flowList);
+            break;
+        case 'hop_start':
+            hopMeta[ev.hop] = {...hopMeta[ev.hop], active: true, step: 'CONNECTING'};
+            activeFlows().filter(k => !ev.flows || ev.flows.includes(k)).forEach(k => setCell(k, ev.hop, {cls: 'active', state: '…'}));
+            break;
+        case 'hop_info':
+            hopMeta[ev.hop] = {...hopMeta[ev.hop], model: `${ev.model} · ${ev.family}`, step: 'CHECKING'};
+            break;
+        case 'bw_wait':
+            if (ev.flow != null) setCell(ev.flow, ev.hop, {cls: 'active', state: 'BITRATE', detail: `${ev.elapsed}/${ev.timeout} s · ${ev.kbps ? fmtRate(ev.kbps) : 'none yet'}`});
+            hopMeta[ev.hop].step = 'VERIFYING BITRATE';
+            break;
+        case 'hop_done': {
+            const st = ev.status;
+            let cls = 'ok', detail = '';
+            if (st.startsWith('WOULD')) {
+                cls = 'plan';
+                detail = st === 'WOULD ADD' ? (ev.discovered ? 'in discovery, not mapped' : `manual add · vlan ${ev.vlan ?? '?'}`) : ev.idx ? `idx ${ev.idx}` : '';
+            } else if (['REMOVED', 'UNROUTED', 'ABSENT'].includes(st)) {
+                cls = 'undo'; detail = ev.idx ? `idx ${ev.idx}` : '';
+            } else {
+                detail = [ev.idx ? `idx ${ev.idx}` : '', ev.bw_kbps ? fmtRate(ev.bw_kbps) : ''].filter(Boolean).join(' · ');
+                if (runLive && !ev.bw_kbps) { cls = 'warn'; detail += (detail ? ' · ' : '') + 'no traffic seen'; }
+            }
+            setCell(ev.flow ?? 0, ev.hop, {cls, state: st, detail});
+            if (!cells.some(r => r[ev.hop] && r[ev.hop].cls === 'active')) hopMeta[ev.hop].active = false;
+            break;
+        }
+        case 'hop_fail': {
+            const who = ev.flow ?? null;
+            if (ev.hop != null) {
+                if (who === null && ev.flows) {
+                    ev.flows.forEach(k => { setCell(k, ev.hop, {cls: 'bad', state: 'FAILED', detail: ev.error}); flowFailed[k] = true; });
+                    if (!cells.some(r => r[ev.hop] && r[ev.hop].cls === 'active')) hopMeta[ev.hop].active = false;
+                } else if (who === null) {
+                    hopMeta[ev.hop] = {...hopMeta[ev.hop], active: false, failed: true};
+                    activeFlows().forEach(k => setCell(k, ev.hop, {cls: 'bad', state: 'FAILED', detail: ev.error}));
+                } else {
+                    setCell(who, ev.hop, {cls: 'bad', state: 'FAILED', detail: ev.error});
+                    flowFailed[who] = true;
+                    if (!cells.some(r => r[ev.hop] && r[ev.hop].cls === 'active')) hopMeta[ev.hop].active = false;
+                }
+            }
+            const name = who === null || flowList.length < 2 ? '' : ` [${esc(flowList[who].label || flowList[who].mcast)}]`;
+            if (/^unreachable/.test(ev.error)) {
+                const b = $('banner'), line = `${esc(ev.ip)} — ${esc(ev.error.replace(/^unreachable: /, ''))}`;
+                if (b.dataset.unreach && b.classList.contains('show')) { if (!b.innerHTML.includes(esc(ev.ip))) b.innerHTML += `<br>${line}`; }
+                else showBanner('bad', `<b>Cannot reach — nothing was written:</b><br>${line}`);
+                b.dataset.unreach = '1';
+            } else {
+                $('banner').dataset.unreach = '';
+                showBanner('bad', `<b>Failed${name}:</b> ` + esc(ev.error));
+            }
+            $('logbox').open = true;
+            break;
+        }
+        case 'rollback_done': {
+            const fl = ev.flows || flowList.map((_, k) => k);
+            fl.forEach(k => {
+                if (!cells[k]) return;
+                flowFailed[k] = flowFailed[k] || (flowList.length > 1 && fl.length > 1);
+                cells[k].forEach((c, n) => { if (c && ['ok', 'warn', 'active'].includes(c.cls)) cells[k][n] = {...c, cls: 'rolled', state: 'ROLLED BACK'}; });
+            });
+            hopMeta.forEach(m => m.active = false);
+            if (!ev.writes && $('banner').dataset.unreach) break;
+            $('banner').innerHTML += esc(ev.writes ? ` — rolled back ${ev.writes} write(s). See the log for anything that could not be undone.` : ' — nothing had been written.');
+            break;
+        }
+        case 'ask':
+            if (hopMeta[ev.hop]) hopMeta[ev.hop].step = 'WAITING FOR YOU';
+            showAsk(ev);
+            break;
+        case 'answered':
+            hideAsk(ev.ask);
+            if (hopMeta[ev.hop]) hopMeta[ev.hop].step = 'CHECKING';
+            break;
+        case 'summary': ev.flow_ok.forEach((ok, k) => { if (!ok) flowFailed[k] = true; }); break;
+        case 'stopped': stopped = true; break;
+        case 'done': hideAsk(); finish(ev.ok); break;
+    }
+    render();
+}
+
+function finish(ok) {
+    running = false; stopping = false;
+    clearInterval(polling); polling = null;
+    hopMeta.forEach(m => m.active = false);
+    sync();
+    const name = flowList.length > 1 ? `${flowList.length} streams` : (flowList[0] ? flowList[0].mcast : '');
+    const nOk = flowFailed.filter(f => !f).length;
+    if (stopped) { $('run-title').textContent = `${name} — dry run stopped`; showBanner('plan', 'Stopped. Nothing was written.'); return render(); }
+    if (!ok) {
+        if (flowList.length > 1 && nOk && nOk < flowList.length && !$('atomic').checked) {
+            $('run-title').textContent = `${name} — ${nOk} of ${flowList.length} landed`;
+            showBanner('bad', `<b>${nOk} of ${flowList.length} streams routed.</b> The failed ones were rolled back; the others stay routed.`);
+        } else $('run-title').textContent = `${name} — failed`;
+        $('logbox').open = true;
+        return render();
+    }
+    const all = cells.flat();
+    if (!runLive) {
+        $('run-title').textContent = `${name} — dry run`;
+        const todo = all.filter(c => (c.state || '').startsWith('WOULD')).length;
+        showBanner('plan', todo ? `${todo} stream-hop(s) would change. Nothing was written.` : 'Already routed everywhere. Route would write nothing.');
+    } else if (runUndo) {
+        $('run-title').textContent = `${name} — removed`;
+        showBanner('ok', 'Removed on every hop.');
+    } else {
+        const quiet = all.filter(c => (c.cls || '').startsWith('warn')).length;
+        $('run-title').textContent = `${name} — routed`;
+        showBanner(quiet ? 'bad' : 'ok', quiet ? `Routed, but ${quiet} stream-hop(s) show no traffic. Check those before trusting the path.`
+                                              : `Routed end to end, bitrate confirmed at every hop.`);
+        if (quiet) $('logbox').open = true;
+    }
+    render();
+}
+
+async function poll() {
+    try {
+        const r = await api('/api/run?since=' + since);
+        r.events.forEach(applyEvent);
+        since += r.events.length;
+        if (!r.running && running && !r.events.some(e => e.kind === 'done')) finish(r.ok);
+    } catch (e) { logLine('poll: ' + e.message, 'e'); }
+}
+
+async function start(live, undo) {
+    if (running) {                       // the Dry run button is Stop while a dry run is going
+        if (!runLive) { stopping = true; sync(); api('/api/stop', {}).catch(e => showBanner('bad', esc(e.message))); }
+        return;
+    }
+    let b;
+    try { b = body(live, undo); } catch (e) { return showBanner('bad', esc(e.message)); }
+    if (!b.flows.length) { focusLast(); return showBanner('bad', 'Enter a multicast.'); }
+    if (live) {
+        await previewPath();
+        if (!hops.length) return;
+        const path = hops.map((h, n) => `  ${n + 1}. ${h.ip}  in p${h.in_port ?? '?'} → out ${h.out_port ? 'p' + h.out_port : '(end)'}`).join('\n');
+        const list = resolved(b).slice(0, 12).map(f => `  ${f.mcast}   ${portText(f)}`).join('\n') + (b.flows.length > 12 ? `\n  … +${b.flows.length - 12} more` : '');
+        const what = undo ? 'REMOVE: un-route on every hop and delete the mappings,\nincluding ones that were there before (an idx you gave is kept).'
+                          : 'ROUTE on shared routers. Every write is diffed;\na failure rolls back what this run wrote.';
+        if (!confirm(`${what}\n\n${list}\n\nPath:\n${path}`)) return;
+    }
+    $('log').innerHTML = '';
+    hideBanner();
+    try { await api('/api/run', b); } catch (e) { return showBanner('bad', esc(e.message)); }
+    running = true; runLive = live; runUndo = undo; stopping = false; stopped = false; since = 0;
+    $('run-title').textContent = `${b.flows.length > 1 ? b.flows.length + ' streams' : b.flows[0].mcast} — ${live ? (undo ? 'removing' : 'routing') : 'dry run'}…`;
+    sync();
+    polling = setInterval(poll, 400);
+}
+
+// ---------------------------------------------------------------- question from the run
+let askOpen = null;
+function showAsk(ev) {
+    askOpen = ev.ask;
+    const rows = ev.copies.map(c => `<tr><td>${c.idx}</td><td>p${esc(c.ingress)}</td><td>${esc(c.srcip || '?')}</td><td>${esc(c.vlan)}</td><td>${c.bw_kbps ? fmtRate(c.bw_kbps) : '0'}</td></tr>`).join('');
+    const which = ev.copies.length === 1 ? 'it' : 'them';
+    $('ask').innerHTML =
+        `<h3>${esc(ev.ip)} p${ev.port} already carries ${esc(ev.mcast)}</h3>` +
+        `<div>Yours is from <b>${esc(ev.srcip || 'an unknown source')}</b>.${ev.live ? '' : ' Dry run: nothing is written either way.'}</div>` +
+        `<table><tr><th>Idx</th><th>From</th><th>Source IP</th><th>VLAN</th><th title="0 can also mean bandwidth monitoring is off on that mapping">Bandwidth</th></tr>${rows}</table>` +
+        `<div class="choices">` +
+        `<button onclick="answer('replace')"><b>Replace</b><span>Take ${which} off p${ev.port}; put back if the run rolls back</span></button>` +
+        `<button onclick="answer('keep')"><b>Keep both</b><span>The far end receives both</span></button>` +
+        `<button onclick="answer('abort')"><b>Abort</b><span>Roll back this stream</span></button></div>`;
+    $('ask').className = 'ask show';
+    $('ask').scrollIntoView({block: 'nearest'});
+}
+function hideAsk(seq) { if (seq !== undefined && seq !== askOpen) return; askOpen = null; $('ask').className = 'ask'; }
+async function answer(choice) {
+    $('ask').querySelectorAll('button').forEach(b => b.disabled = true);
+    try { await api('/api/answer', {choice, ask: askOpen}); }
+    catch (e) { $('ask').querySelectorAll('button').forEach(b => b.disabled = false); showBanner('bad', esc(e.message)); }
+}
+
+// ---------------------------------------------------------------- ports viewer
+// Every port of one router: up (green) / down (red), speed, rx / tx, label.
+// Click a speed to change it (asks first; refused while a route run is going).
+let pv = null, pvFilter = 'all', pvEdit = null;
+const fmtSpeed = k => !k ? '—' : k >= 1e6 ? `${k / 1e6}G` : `${k / 1e3}M`;
+const fmtLoad = k => !k ? '0' : k >= 1e6 ? `${(k / 1e6).toFixed(2)}G` : k >= 1e3 ? `${(k / 1e3).toFixed(0)}M` : `${k}K`;
+
+async function loadPortList() {
+    const ip = $('pv-box').value;
+    pvEdit = null;
+    if (!ip) { pv = null; $('pv-wrap').style.display = 'none'; return; }
+    $('pv-meta').textContent = `Reading ${ip}…`;
+    try {
+        const r = await api('/api/portlist?box=' + encodeURIComponent(ip));
+        if ($('pv-box').value !== ip) return;
+        pv = r;
+        drawPortList();
+    } catch (e) { $('pv-meta').innerHTML = `<span class="d">${esc(e.message)}</span>`; }
+}
+
+function drawPortList() {
+    if (!pv) return;
+    const words = $('pv-q').value.trim().toLowerCase().replace(/^p(?=\d)/, '').split(/\s+/).filter(Boolean);
+    const up = pv.ports.filter(p => p.up).length;
+    const rows = pv.ports.filter(p => (pvFilter === 'all' || (pvFilter === 'up') === p.up) &&
+        words.every(w => `${p.port} ${p.label}`.toLowerCase().includes(w)));
+    $('pv-meta').innerHTML = `${esc(pv.ip)} ${esc(pv.model)} · <span class="u">${up} up</span> · <span class="d">${pv.ports.length - up} down</span>` +
+        ` · read ${new Date(pv.t * 1000).toLocaleTimeString()}${rows.length !== pv.ports.length ? ` · showing ${rows.length}` : ''}`;
+    let t = '<tr><th>Port</th><th>State</th><th>Speed</th><th style="text-align:right">Rx</th><th style="text-align:right">Tx</th><th>Label</th></tr>';
+    rows.forEach(p => {
+        const editing = pvEdit && pvEdit.port === p.port;
+        const spd = editing
+            ? `<span class="edit">${pvEdit.options ? `<select id="pv-sel">${pvEdit.options.map(o => `<option value="${esc(o.value)}"${o.value === pvEdit.current ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>` +
+              `<button onclick="applySpeed()">Set</button>` : '<span class="pv-meta">reading…</span>'}<button class="link" onclick="pvEdit=null; drawPortList()">×</button></span>`
+            : `<span class="spd" onclick="editSpeed(${p.port})" title="Change speed">${fmtSpeed(p.speed_kbps)}</span>`;
+        const lbl = pvLabel === p.port
+            ? `<span class="edit"><input id="pv-lbl" maxlength="64" value="${esc(p.label)}" onkeydown="if(event.key==='Enter')saveLabel(); if(event.key==='Escape'){pvLabel=null; drawPortList()}">` +
+              `<button onclick="saveLabel()">Save</button><button class="link" onclick="pvLabel=null; drawPortList()">×</button></span>`
+            : `<span class="spd" onclick="pvLabel=${p.port}; drawPortList(); $('pv-lbl').focus()" title="Rename this port">${p.label ? esc(p.label) : '<span style="color:var(--muted)">add label</span>'}</span>`;
+        t += `<tr class="${p.up ? 'up' : 'down'}"><td>p${p.port}</td><td class="st"><span class="dot"></span>${p.up ? 'UP' : 'DOWN'}</td>` +
+             `<td>${spd}</td><td class="num">${fmtLoad(p.rx_kbps)}</td><td class="num">${fmtLoad(p.tx_kbps)}</td>` +
+             `<td class="lbl">${lbl}</td></tr>`;
+    });
+    if (!rows.length) t += '<tr><td colspan="6" style="color:var(--muted)">No port matches.</td></tr>';
+    $('pv').innerHTML = t;
+    $('pv-wrap').style.display = 'block';
+}
+
+let pvLabel = null;                       // port whose label is being edited
+async function saveLabel() {
+    const p = pv.ports.find(x => x.port === pvLabel), text = $('pv-lbl').value.trim();
+    if (text === p.label) { pvLabel = null; return drawPortList(); }
+    try {
+        const r = await api('/api/portlabel', {box: pv.ip, port: p.port, label: text});
+        showBanner(r.ok ? 'ok' : 'bad', `${esc(pv.ip)} p${p.port} renamed: "${esc(p.label || '—')}" → "${esc(r.label || '—')}"` + (r.ok ? '' : ' (read back differs)'));
+        p.label = r.label;
+        delete portCache[pv.ip];            // the port picker re-reads this box
+    } catch (e) { return showBanner('bad', esc(e.message)); }
+    pvLabel = null;
+    drawPortList();
+}
+
+async function editSpeed(port) {
+    const p = pv.ports.find(x => x.port === port);
+    pvEdit = {port, current: p.speed_cfg, options: p.speed_options.length ? p.speed_options : null};
+    drawPortList();
+    if (!pvEdit.options) {                // g3: one json read for this port
+        try {
+            const r = await api(`/api/portspeed?box=${encodeURIComponent(pv.ip)}&port=${port}`);
+            if (pvEdit && pvEdit.port === port) { pvEdit.current = r.current; pvEdit.options = r.options; drawPortList(); }
+        } catch (e) { pvEdit = null; drawPortList(); showBanner('bad', esc(e.message)); }
+    }
+}
+
+async function applySpeed() {
+    const p = pv.ports.find(x => x.port === pvEdit.port), value = $('pv-sel').value;
+    const label = v => (pvEdit.options.find(o => o.value === v) || {}).label || v;
+    if (value === pvEdit.current) { pvEdit = null; return drawPortList(); }
+    const auto = /auto/i.test(label(value) + label(pvEdit.current));
+    const traffic = p.rx_kbps || p.tx_kbps ? `\nIt is carrying traffic now: rx ${fmtLoad(p.rx_kbps)}, tx ${fmtLoad(p.tx_kbps)}.` : '';
+    if (!confirm(`Change ${pv.ip} p${p.port}${p.label ? ' (' + p.label + ')' : ''}\nfrom ${label(pvEdit.current)} to ${label(value)}?\n\n` +
+                 (auto ? 'To or from Auto takes effect only after a CARD REBOOT, which drops every port on that card. ' +
+                         'The setting is written now; reboot the card yourself when it is safe.\n'
+                       : 'The link drops while it renegotiates, and the far end must match.') +
+                 `${traffic}\nShared equipment.`)) return;
+    try {
+        const r = await api('/api/portspeed', {box: pv.ip, port: p.port, value});
+        showBanner(r.ok ? (r.needs_reboot ? 'plan' : 'ok') : 'bad', `${esc(pv.ip)} p${p.port}: speed set to ${esc(label(r.current))}` +
+            (!r.ok ? ' (read back differs).' : r.needs_reboot ? '. <b>Takes effect after a card reboot.</b>' : '.'));
+    } catch (e) { return showBanner('bad', esc(e.message)); }
+    pvEdit = null;
+    setTimeout(loadPortList, 2500);       // let the link renegotiate before reading it
+}
+
+// ---------------------------------------------------------------- misc
+function logLine(text, cls) {
+    const log = $('log'), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    const div = document.createElement('div');
+    if (cls) div.className = cls;
+    div.textContent = text;
+    log.appendChild(div);
+    if (atBottom) log.scrollTop = log.scrollHeight;
+}
+function showBanner(kind, html) { $('banner').className = 'banner show ' + kind; $('banner').innerHTML = html; }
+function hideBanner() { $('banner').className = 'banner'; $('banner').dataset.unreach = ''; }
+
+// a run already going (page reloaded mid-route) is picked back up
+async function resume() {
+    try {
+        const r = await api('/api/run?since=0');
+        if (!r.params || !r.running) return;
+        const p = r.params;
+        $('src-box').value = p.src_box; $('dst-box').value = p.dst_box;
+        $('in-port').value = p.in_port ?? ''; $('out-port').value = p.out_port ?? '';
+        setRows((p.flows || []).map(f => ({mcast: f.mcast, srcip: f.srcip || '', src_idx: f.src_idx,
+            in_port: f.src_idx || f.in_port === p.in_port ? '' : f.in_port, out_port: f.out_port === p.out_port ? '' : f.out_port})));
+        running = true; runLive = !!p.live; runUndo = !!p.undo;
+        r.events.forEach(applyEvent);
+        since = r.events.length;
+        $('run-title').textContent = `${(p.flows || []).length > 1 ? p.flows.length + ' streams' : p.mcast} — ${p.live ? 'routing' : 'dry run'}…`;
+        sync();
+        polling = setInterval(poll, 400);
+    } catch (e) { /* nothing running */ }
+}
+
+async function init() {
+    try { topo = await api('/api/topology'); } catch (e) { showBanner('bad', 'topology: ' + esc(e.message)); }
+    const opts = topo.boxes.map(b => `<option value="${b.ip}">${b.ip} · ${esc(b.model || b.kind)}</option>`).join('');
+    $('src-box').innerHTML = opts;
+    $('dst-box').innerHTML = opts;
+    $('pv-box').innerHTML = '<option value="">Ports of… pick a router</option>' + opts;
+    $('pv-box').addEventListener('change', loadPortList);
+    $('pv-q').addEventListener('input', drawPortList);
+    $('pv-seg').querySelectorAll('button').forEach(b => b.onclick = () => {
+        pvFilter = b.dataset.f;
+        $('pv-seg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+        drawPortList();
+    });
+    attachPicker($('in-port'), () => $('src-box').value, false);
+    attachPicker($('out-port'), () => $('dst-box').value, false);
+    ['src-box', 'dst-box', 'in-port', 'out-port', 'vlan', 'bitrate', 'atomic'].forEach(id => {
+        $(id).addEventListener('input', () => { $(id).classList.remove('bad'); changed(); });
+        $(id).addEventListener('change', changed);
+    });
+    restore();
+    sync();
+    // fetch the From / To boxes' ports ahead, so the picker opens instantly
+    const prefetch = () => { portsOf($('src-box').value); portsOf($('dst-box').value); };
+    $('src-box').addEventListener('change', prefetch);
+    $('dst-box').addEventListener('change', prefetch);
+    prefetch();
+    await resume();
+    if (!running) previewPath();
+}
+init();
+</script>
+</body>
+</html>

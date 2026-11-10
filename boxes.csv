@@ -1,0 +1,34 @@
+# Every box the router may touch. Verified against hardware 2026-09-24.
+#
+# kind      ipx | natx -- DOCUMENTATION ONLY. The tool does not trust it: it reads
+#           each box's own WebEASY-Productinfo meta tag and picks the varid set and
+#           transport from that, because getting this wrong returns empty strings
+#           that look exactly like an idle port.
+#
+#           The split is NOT ipx-vs-natx as first assumed. It is:
+#             g3   3080IPX-32-G3 / -64-G6   50/52/54/172/173, 251/252, 71.<port>@j
+#             exe  3080IPX-128 AND NATX     950/52/54/96,     920/921, 71@s
+#           The IPX-128 shares the NATX varid set while keeping the IPX transport.
+#
+# ports     NATX: 32 PHYSICAL QSFP cages, each breaking out into up to 8 virtual
+#           ports (4x25G, or 2x25G+1x10G, or 4x10G, or 8x10G), so virtual port
+#           numbers run past 256 -- which is why p105 and p225 are valid.
+#           Do NOT assume 1..32 on a NATX.
+#
+# scratch   Optional. A port the tool may temporarily route a source to in order
+#           to read its bitrate. Not currently needed: bandwidth reports fine on
+#           every family once a source is mapped AND routed to its real
+#           destination. Leave blank and the tool will never pick one itself.
+#
+ip,kind,model,ports,scratch
+172.17.166.100,ipx,3080IPX-64-10G,64,
+172.16.123.5,ipx,3080IPX-64-G6,64,
+172.16.123.6,ipx,3080IPX-32-G3,32,
+172.16.123.40,ipx,3080IPX-128,128,
+172.16.168.61,ipx,3080IPX-32-10G,32,
+172.16.168.41,ipx,3080IPX-32-10G,32,
+172.16.192.179,ipx,3080IPX-32-10G,32,
+172.16.168.131,ipx,3080IPX-32-10G,32,
+172.16.136.7,ipx,3080IPX-32-G3,32,
+172.16.151.150,natx,NATX-32-100G,256,
+172.16.154.39,natx,NATX-32-100G,256,

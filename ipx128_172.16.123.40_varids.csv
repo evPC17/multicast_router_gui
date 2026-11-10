@@ -1,0 +1,189 @@
+varid,type,access,indexes,section,parameter,snmp_object,ui_page,source
+1,string,R,,Product,Product Name,,,catalog
+2,string,R,,Product,Creation Date,,,catalog
+3,integer,R,,Product,Revision Major,,,catalog
+4,integer,R,,Product,Revision Minor,,,catalog
+5,integer,R,,Product,Point Release Number,,,catalog
+6,string,R,,Product,Build Number,,,catalog
+7,string,R,,Product,Firmware Location,,,catalog
+8,string,R,,Product,Serial Number,,,catalog
+9,string,R,,Product,Name,,,catalog
+10,string,R,,Product,Revision,,,catalog
+11,integer,R,,Product,Build Number,,,catalog
+13,integer,RW,0..2,Product,Physical Port,,,catalog
+14,integer,RW,0..2,Product,Enable,,,catalog
+15,string,RW,0..2,Product,Destination IP Address,,,catalog
+16,integer,RW,0..2,Product,UDP Port,,,catalog
+17,integer,RW,0..2,Product,Level,,,catalog
+18,string,R,,Product,Options,,,catalog
+20,string,RW,,Product,Set Operation ID,,,catalog
+52,integer,RW,.[0..191999],MultiCast Sources,Ingress Port,,,catalog
+54,string,RW,.[0..191999],MultiCast Sources,Source IP Address,,,catalog
+57,integer,RW,.[0..191999],MultiCast Sources,Vlan,,,catalog
+59,integer,RW,.[0..191999],MultiCast Sources,Rate Allocation,,,catalog
+62,integer,R,.[0..191999],MultiCast Sources,Monitor State,,,catalog
+64,integer,R,.[0..191999],MultiCast Sources,Ingress Rate Measured,,,catalog
+71,json,RW,.[0..63],Source Mapping & Routes,Crosspoints,,,catalog
+90,integer,RW,.[0..2303],Ports,Unicast Control Port Type,,,catalog
+96,json,R,.[0..2303],MultiCast Discovery,Detected Source,,,catalog
+101,string,RW,.[0..2303],MultiCast Discovery,Add/Delete detected source (mcastSourceDestMap),,MultiCast Discovery,UI only - not in catalog
+104,integer,W,,Ports,Reset Counters For All Ports,Global.portGeneralStatsClear,Ports,catalog
+105,string,RW,.[0..4],SNMP Traps,IP address,0,SNMP Traps,catalog
+107,integer,RW,.[0..2303].[0..5],SNMP Traps,Send Trap,,,catalog
+108,integer,R,.[0..2303].[0..5],SNMP Traps,Fault Status,,,catalog
+122,string,RW,,General,Primary IP Address,ControlNetworkConfig.vsrControlNetworkIPAddress,General,catalog
+123,string,RW,,General,Primary Subnet Mask,ControlNetworkConfig.vsrControlNetworkIPSubnetMask,General,catalog
+124,string,RW,,General,Primary Gateway,ControlNetworkConfig.vsrControlNetworkGatewayIPAddress,General,catalog
+125,string,R,,General,Primary IP Address,ControlNetworkStatus.vsrControlNetworkSysIPAddress,General,catalog
+126,string,R,,General,Primary Subnet Mask,ControlNetworkStatus.vsrControlNetworkSysIPSubnetMask,General,catalog
+127,string,R,,General,Primary Gateway,ControlNetworkStatus.vsrControlNetworkSysGatewayIPAddress,General,catalog
+132,integer,RW,.[0..2303],Ports,Jumbo Frame,,,catalog
+146,file,R,,General,Export Config,,,catalog
+147,file,RW,,General,Import Config,,,catalog
+148,file,RW,,General,Import Config,,,catalog
+150,integer,R,.[0..7],SNMP Traps,Fault Status,,,catalog
+151,integer,R,.[0..5],SNMP Traps,Fault Status,0,SNMP Traps,catalog
+152,integer,R,.[0..31].[0..1],SNMP Traps,Fault Status,,,catalog
+153,integer,R,.[0..1].[0..2],SNMP Traps,Fault Status,,,catalog
+154,integer,R,.[0..3].[0..5],SNMP Traps,Fault Status,,,catalog
+155,integer,R,.[0..1].[0..7],SNMP Traps,Fault Status,,,catalog
+162,integer,R,.[0..0],SNMP Traps,Fault Status,0,SNMP Traps,catalog
+163,integer,R,.[0..7],SNMP Traps,Fault Status,0,SNMP Traps,catalog
+182,integer,RW,.[0..2303],IGMP Routing,IGMP Routing,,,catalog
+183,integer,RW,.[0..2303],IGMP Routing,Fast Leave,,,catalog
+184,string,RW,.[0..2303],IGMP Routing,Upstream Multicast Router Ports,,,catalog
+185,integer,W,.[0..2303],IGMP Routing,Clear Log,,,catalog
+186,integer,RW,.[0..2303],IGMP Routing,Sources with VLAN,,,catalog
+188,json,RW,.[0..2303],IGMP Routing,Requests Status,,,catalog
+205,integer,R,.[0..5],Chassis,Status,,,catalog
+208,integer,R,.[0..1],Frame Controller Cards,Present,,,catalog
+210,integer,W,.[0..1],Frame Controller Cards,Reboot,,,catalog
+213,integer,R,.[0..3],Fabric Cards,Present,,,catalog
+214,string,R,.[0..3],Fabric Cards,Type,,,catalog
+216,integer,W,.[0..3],Fabric Cards,Reboot,,,catalog
+217,integer,RW,.[0..3],Fabric Cards,Required,,,catalog
+224,integer,W,.[0..3],Fabric Cards,Service,,,catalog
+228,integer,R,.[0..31],Line Cards,Present,,,catalog
+229,string,R,.[0..31],Line Cards,Type,,,catalog
+231,integer,W,.[0..31],Line Cards,Reboot,,,catalog
+232,integer,RW,.[0..31],Line Cards,Required,,,catalog
+236,integer,RW,.[0..2303],Ports,Speed,,,catalog
+237,integer,R,.[0..2303],Ports,Input MultiCast Packets,,,catalog
+238,integer,R,.[0..2303],Ports,Input Broadcast Packets,,,catalog
+239,integer,R,.[0..2303],Ports,Output MultiCast Packets,,,catalog
+240,integer,R,.[0..2303],Ports,Output Broadcast Packets,,,catalog
+241,integer,R,.[0..2303],Ports,RX Rate Allocated,,,catalog
+242,integer,R,.[0..2303],Ports,TX Rate Allocated,,,catalog
+243,integer,W,.[0..2303],Ports,Reset Counters For This Port,,,catalog
+250,json,R,.[0..2303],MultiCast Routes,Internal Path,,,catalog
+251,integer,W,,MultiCast Sources,Delete All Sources,GlobalConfiguration.multicastGeneralSourceRemoveAll,MultiCast Sources,catalog
+253,integer,R,.[0..2303],Ports,Supported Speeds,,,catalog
+266,integer,RW,,MultiCast Sources,Global Default Rate Allocation,GlobalConfiguration.multicastGeneralDefaultRateAllocationKbps,MultiCast Sources,catalog
+267,string,RW,,MultiCast Sources Rates,Script,GlobalDefaultRateAll.multicastGeneralDefaultRateAllocationScript,MultiCast Sources Rates,catalog
+268,integer,R,.[0..191999],MultiCast Sources,Rate Allocated,,,catalog
+269,integer,W,,MultiCast Sources Rates,Force Reapply Now,GlobalDefaultRateAll.multicastGeneralDefaultRateAllocationScriptReapply,MultiCast Sources Rates,catalog
+284,integer,R,.[0..5],Chassis,Temperature,,,catalog
+285,integer,R,.[0..1],Frame Controller Cards,Temperature,,,catalog
+286,integer,R,.[0..31],Line Cards,Temperature,,,catalog
+287,integer,R,.[0..3],Fabric Cards,Temperature,,,catalog
+288,integer,R,.[0..3].[0..3],Fabric Cards,Fan Status,,,catalog
+309,integer,R,.[0..1].[0..0],Frame Controller Cards,Reference,,,catalog
+311,integer,R,.[0..1],General,Power Supply,,,catalog
+319,string,R,.[0..2303],Ports,Type,,,catalog
+320,string,R,.[0..2303],Ports,Vendor,,,catalog
+321,string,R,.[0..2303],Ports,Part,,,catalog
+324,integer,RW,.[0..2303],Ports,Type,,,catalog
+325,integer,R,.[0..191999],MultiCast Sources,Synergy Ingress Channel,,,catalog
+326,integer,R,.[0..2303],Ports,Has Transceiver Controls,,,catalog
+327,string,R,,General,Version,SystemController.vsrStatusGuestVersion,General,catalog
+328,string,R,.[0..2303],Ports,Description,,,catalog
+329,integer,W,,MultiCast Maintenance,Rebalance Now,,,catalog
+330,integer,R,,MultiCast Maintenance,Unrouted Flows,,,catalog
+332,json,R,.[0..2303],Ports,Phy Status,,,catalog
+333,string,R,.[0..2303],Ports,Serial Number,,,catalog
+334,string,R,.[0..2303],Ports,Rev,,,catalog
+336,json,R,.[0..2303],Ports,Neighbors,,,catalog
+337,integer,R,,General,NCS Index,,,catalog
+338,string,RW,.[0..2],General,IP,,,catalog
+339,string,RW,.[0..2],General,Key ID,,,catalog
+340,string,RW,.[0..2],General,Key,,,catalog
+341,integer,RW,,General,Frame Type,,,catalog
+343,integer,RW,.[0..2303],Ports,Operation,,,catalog
+344,string,RW,.[0..2303],Ports,Label,,,catalog
+345,integer,RW,.[0..2303],Ports,RX Rate Allocation Limit,,,catalog
+346,integer,RW,.[0..2303],Ports,TX Rate Allocation Limit,,,catalog
+347,string,R,.[0..2303],Ports,Description,,,catalog
+348,string,R,.[0..2303],Ports,MAC Address,,,catalog
+349,integer,RW,,General,EXE Version,,,catalog
+350,file,R,,General,CSR Regenerate And Download,,,catalog
+351,file,RW,,General,Certificate Chain Upload,,,catalog
+352,file,RW,,General,Client Trusted CA Upload,,,catalog
+356,file,RW,,General,Revocation List Upload,,,catalog
+357,integer,RW,,General,Secure Mode,SystemController.vsrSystemSecureModeEnabled,General,catalog
+358,integer,R,.[0..3],General,Fan,,,catalog
+360,integer,RW,.[0..2303],Ports,FEC,,,catalog
+361,integer,R,.[0..2303],Ports,FEC,,,catalog
+362,integer,RW,,General,Half Stack,,,catalog
+363,integer,RW,,General,Reference Input,VBISwitching.ipxSystemReferenceSelect,General,catalog
+365,integer,R,,General,Reference Present,VBISwitching.ipxSystemReferencePresent,General,catalog
+369,integer,RW,,General,VBI Switching,VBISwitching.vsrSystemVBISwitching,General,catalog
+370,integer,R,,IPX Fan Status,Temperature,Temperatures.ipxStatusTemperature,IPX Fan Status,catalog
+375,integer,R,.[0..3],IPX Fan Status,Fan Status,0,IPX Fan Status,catalog
+379,integer,R,.[0..1],IPX Fan Status,Blower Fan Status,0,IPX Fan Status,catalog
+390,string,RW,.[0..4],General,User,,,catalog
+391,integer,RW,.[0..4],General,User Type,,,catalog
+392,string,RW,.[0..4],General,Authentication Key( SH A),,,catalog
+393,string,RW,.[0..4],General,Privacy Key( AE S),,,catalog
+398,string,RW,.[0..4],SNMP Traps,User,0,SNMP Traps,catalog
+399,string,RW,.[0..4],SNMP Traps,Auth Key( SH A),0,SNMP Traps,catalog
+400,integer,R,.[0..2303],Ports,Speed Match,,,catalog
+410,string,RW,.[0..4],SNMP Traps,Priv Key( AE S),0,SNMP Traps,catalog
+411,integer,RW,,SNMP Traps,Port Trap Resend Frequency,trapControl.vsrTrapControlPortTrapResendFrequency,SNMP Traps,catalog
+412,integer,R,.[0..2303],Ports,Supported CDR Bypass,,,catalog
+413,integer,RW,.[0..2303],Ports,CDR Bypass,,,catalog
+414,integer,R,.[0..2303],Ports,Failed,,,catalog
+800,json,RW,.[0..47],Defect Report,Defined Defect,,,catalog
+801,json,R,,Defect Report,Fabric Link Defect,,,catalog
+806,string,R,.[0..47],Defect Report,Card Description,,,catalog
+822,string,RW,,General,Secondary IP Address,NoTitle.vsrControlNetworkRedIPAddress,General,catalog
+823,string,RW,,General,Secondary Subnet Mask,NoTitle.vsrControlNetworkRedIPSubnetMask,General,catalog
+824,string,RW,,General,Secondary Gateway,NoTitle.vsrControlNetworkRedGatewayIPAddress,General,catalog
+825,string,R,,General,Secondary IP Address,ControlNetworkStatus.vsrControlNetworkRedSysIPAddress,General,catalog
+826,string,R,,General,Secondary Subnet Mask,ControlNetworkStatus.vsrControlNetworkRedSysIPSubnetMask,General,catalog
+827,string,R,,General,Secondary Gateway,ControlNetworkStatus.vsrControlNetworkRedSysGatewayIPAddress,General,catalog
+829,string,R,.[0..2],General,IP,,,catalog
+830,string,R,.[0..2],General,Key ID,,,catalog
+831,string,R,.[0..2],General,Key,,,catalog
+832,file,R,,General,Make Logs,,,catalog
+840,integer,RW,,General,SNMP Version,SNMPProperties.vsrSystemSNMPVersion,General,catalog
+841,integer,W,,General,SNMPD Daemon Restart,SNMPProperties.vsrSystemSNMPDDaemonRestart,General,catalog
+842,string,RW,,General,Product License,productLicense.vsrSystemLicenseKey,General,catalog
+854,string,RW,,General,SNMP RO Community,,General,UI only - not in catalog
+855,string,RW,,General,SNMP RW Community,,General,UI only - not in catalog
+912,integer,R,,Ports,Maximum,Global.portGeneralPortMaximum,Ports,catalog
+919,integer,R,.[0..2303],Ports,MTU,,,catalog
+920,integer,R,.[0..2303],Ports,Speed,,,catalog
+921,integer,R,.[0..2303],Ports,Operation Status,,,catalog
+923,integer,R,.[0..2303],Ports,Input Unicast Packets,,,catalog
+925,integer,R,.[0..2303],Ports,Input Discards,,,catalog
+926,integer,R,.[0..2303],Ports,Input Errors,,,catalog
+928,integer,R,.[0..2303],Ports,Output Unicast Packets,,,catalog
+930,integer,R,.[0..2303],Ports,Output Discards,,,catalog
+931,integer,R,.[0..2303],Ports,Output Errors,,,catalog
+932,integer,R,.[0..2303],Ports,RX Rate Measured,,,catalog
+933,integer,R,.[0..2303],Ports,TX Rate Measured,,,catalog
+940,string,RW,.[0..2303],Ports,IP Address,,,catalog
+946,integer,R,,MultiCast Sources,MultiCast Count,GlobalConfiguration.multicastGeneralCount,MultiCast Sources,catalog
+947,integer,R,,MultiCast Sources,MultiCast Maximum,GlobalConfiguration.multicastGeneralMaximum,MultiCast Sources,catalog
+948,integer,R,,MultiCast Sources,MultiCast Egress Count,GlobalConfiguration.multicastGeneralEgressCount,MultiCast Sources,catalog
+950,string,RW,.[0..191999],MultiCast Sources,Destination IP Address,,,catalog
+1000,integer,RW,.[0..7],SNMP Traps,Send Trap,,,catalog
+1001,integer,RW,.[0..5],SNMP Traps,Send Trap,0,SNMP Traps,catalog
+1002,integer,RW,.[0..31].[0..1],SNMP Traps,Send Trap,,,catalog
+1003,integer,RW,.[0..1].[0..2],SNMP Traps,Send Trap,,,catalog
+1004,integer,RW,.[0..3].[0..5],SNMP Traps,Send Trap,,,catalog
+1005,integer,RW,.[0..1].[0..7],SNMP Traps,Send Trap,,,catalog
+1012,integer,RW,.[0..0],SNMP Traps,Send Trap,0,SNMP Traps,catalog
+1013,integer,RW,.[0..7],SNMP Traps,Send Trap,0,SNMP Traps,catalog
+9001,json,RW,,Login,Pre User Login Notification,,,catalog
+9150,string,RW,,General,Alias,System.vsrSystemAlias,General,catalog

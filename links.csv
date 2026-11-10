@@ -1,0 +1,20 @@
+# Physical wiring. The only thing the tool cannot discover itself --,,,
+# speed, link state, bandwidth and port names are all read live.,
+#,,,
+# CONFIRMED below: both ends name each other, so the cabling is,,
+# corroborated from two independent labels. Still worth a glance.,,,
+#,,,
+# SUGGESTED (commented): only one end names the other, or the peer,,
+# port could not be parsed. Uncomment and fix the port number.,,,
+#,,,
+box_a,port_a,box_b,port_b
+172.16.123.5,5,172.17.166.100,14
+172.16.123.5,57,172.16.123.6,26
+172.16.168.41,11,172.16.192.179,3
+172.16.168.41,15,172.16.168.61,1
+172.16.123.5,23,172.16.123.40,25
+172.16.168.131,13,172.16.168.61,17
+172.16.168.41,31,172.16.154.39,9
+172.16.136.7,25,172.16.192.179,19
+172.16.123.40,89,172.16.151.150,105
+172.16.151.150,225,172.16.154.39,33
