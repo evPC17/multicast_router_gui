@@ -48,18 +48,25 @@ python mcroute_gui.py          # then open http://127.0.0.1:5050
 - **Stream table:** Multicast | Source | In | Out.
   - **In** takes a port (`126`) or an existing mapping (`idx 165`).
   - Blank cells show the From / To port they will use.
-- **Port picker:** clicking any port field lists that box's ports with their labels;
-  type to filter.
+- **Port picker:** clicking any port field lists that box's ports with their labels,
+  UP / DOWN and speed; type to filter.
 - **Paste list:** takes `mcast, source, in, out` lines or the `--flows` CSV.
 - **Options:** VLAN, expected rate and all-or-nothing, behind one collapsed line.
 - **Buttons:** **Dry run**, **Route**, **Remove**. Route and Remove confirm first;
   the Dry run button turns into Stop while a dry run is going.
 - **Log:** collapsed, and opens on a failure.
-- **Classic page:** the previous page is still at `/classic`.
+- **One page only:** the classic page (`/classic`) was removed on 2026-11-10; it is in git history.
 
-**Ports panel:** pick a router to list every port, with up ports in green and down
-in red, plus speed, rx / tx and label. Filter by text or by All / Up / Down.
-- Click a speed to change it. The page asks first; the server refuses while a run is
+**Find a port (2026-11-10):** pick one router, or **All routers** (every box in
+`boxes.csv`, read in parallel, ~7-14 s the first time after a restart), to list every
+port. Up ports are green and down ports red, with the speed, rx / tx, label and the
+`links.csv` peer. Filter by text (words ANDed across router IP, port, label and peer)
+or by All / Up / Down. **From** / **To** on a row puts that box and port on the route line.
+- **Speed column:** the actual link speed, plus `set X` when the configured speed
+  differs (Auto, or a down port). g3 settings come from a slow json read (~10 s for
+  32 ports), done once per box in the background and kept; the list fills them in
+  a few seconds later.
+- **Speed ▾** opens that port's speed options. The page asks first; the server refuses while a run is
   going and logs each change to `runs/*_portspeed_*.jsonl`.
 - **g3:** varid 307 (json, `{"state": {"value": v}}`), options read from the port.
   A change to or from **Auto** is written, but only after a confirm warning that it
@@ -75,9 +82,7 @@ in red, plus speed, rx / tx and label. Filter by text or by All / Up / Down.
   offered.
 - **Not yet tested:** the speed write has not been run against hardware.
 
-Same engine as the CLI (`route_group`), in a browser page:
-- **Every control has a one-line description under it** (and the stream columns have
-  tooltips), so the page explains itself.
+Earlier page (removed 2026-11-10); the engine behaviour below still holds:
 - **Two modes:**
   - **Single multicast:** one address and a source IP.
   - **Multiple streams:** any number of independent multicasts in one run, one row
@@ -100,11 +105,6 @@ Same engine as the CLI (`route_group`), in a browser page:
     - **Progress:** a stream-by-hop grid under the box chain; each box card shows
       "n / N streams".
 - **Other inputs:** entry box and port, exit box and port.
-- **Find a port:** pick a router and its ports are listed with their labels (one
-  read-only crosspoint read: ~1 s, cached until **Refresh**); type to filter. **All
-  routers** reads every box in `boxes.csv` in parallel (~7 s). Words are ANDed across
-  box IP, port, label and the `links.csv` peer, so `179 twister` finds 192.179 p2 /
-  p12. **Entry** / **Exit** on a result fills that box and port into the form.
 - **Advanced:** existing source index, VLAN, expected Kbps.
 - **Buttons:** Preview (reads `links.csv` only), Dry run (reads the boxes, writes nothing),
   Live (asks you to confirm the exact path first), and an Undo option.

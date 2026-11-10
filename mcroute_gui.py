@@ -235,12 +235,6 @@ def index():
     return render_template("mcroute_gui.html")
 
 
-@app.route("/classic")
-def classic():
-    """The previous page (separate Single / Multiple modes, port-search card)."""
-    return render_template("mcroute_gui_classic.html")
-
-
 @app.route("/api/topology")
 def topology():
     t = Topology()
@@ -310,41 +304,79 @@ def _peers():
     return peers
 
 
-def _read_labels(ip, peers):
-    """Every port's label on one box, for the port picker.  Read-only."""
+# g3 keeps each port's configured speed in a json varid (307) that the box serves
+# slowly: ~10 s for 32 ports in one batched read (168.41, 2026-11-09).  It is read
+# once per box in the background on a session of its own (so the pool is not held)
+# and kept; a speed change from this page updates it.  Until it lands, g3 rows have
+# no "set" speed and the reply says cfg_pending.
+_cfg, _cfg_lock = {}, threading.Lock()
+
+
+def _g3_cfg(ip, ports):
+    with _cfg_lock:
+        c = _cfg.get(ip)
+        if c is None:
+            c = _cfg[ip] = {"ports": {}, "busy": True}
+            threading.Thread(target=_fill_g3_cfg, args=(ip, list(ports), c), daemon=True).start()
+        return c
+
+
+def _fill_g3_cfg(ip, ports, c):
     try:
-        model, labels = _with_box(ip, lambda b, ports: (b.model, b.port_labels(ports)))
-        return dict(ip=ip, model=model, error=None, t=time.time(),
-                    ports=[dict(port=p, label=l, peer=peers.get(p, "")) for p, l in sorted(labels.items())])
+        b = Box(ip)
+        vid = Box.SPEED_VARID["g3"]
+        r = b.get([("%s.%d@j" % (vid, p - 1), "json") for p in ports])
+        for p in ports:
+            j = r.get("%s.%d@j" % (vid, p - 1)) or {}
+            c["ports"][p] = (str((j.get("state") or {}).get("value", "")),
+                             [(str(x.get("value")), x.get("label", "")) for x in j.get("options", [])])
+    except Exception:
+        with _cfg_lock:                      # try again on the next read
+            _cfg.pop(ip, None)
+    finally:
+        c["busy"] = False
+
+
+def _overview(ip, peers):
+    """Every port of one box: label, links.csv peer, up/down, actual speed, the
+    speed it is set to, rx/tx.  Batched read-only GETs, ~0.1-0.5 s once the
+    box's session and port list are pooled."""
+    try:
+        model, family, ps = _with_box(ip, lambda b, ports: (
+            b.model, b.family, b.ports_overview(speed_cfg=b.family == "exe", ports=ports)))
+        pending = False
+        if family == "g3":
+            c = _g3_cfg(ip, [p["port"] for p in ps])
+            pending = c["busy"]
+            for p in ps:
+                got = c["ports"].get(p["port"])
+                if got:
+                    p["speed_cfg"] = got[0]
+                    p["speed_options"] = [dict(value=v, label=l) for v, l in got[1]]
+        for p in ps:
+            opts = {o["value"]: o["label"] for o in p["speed_options"]}
+            p["speed_set"] = opts.get(p["speed_cfg"]) if p["speed_cfg"] is not None else None
+            p["peer"] = peers.get(p["port"], "")
+        return dict(ip=ip, model=model, family=family, error=None, t=time.time(),
+                    ports=ps, cfg_pending=pending)
     except Exception as exc:
-        return dict(ip=ip, model="", ports=[], error=str(exc), t=time.time())
+        return dict(ip=ip, model="", family="", ports=[], error=str(exc), t=time.time(),
+                    cfg_pending=False)
 
 
 @app.route("/api/ports")
 def ports():
-    """Port labels for the picker: ?box=<ip>, or every box in parallel.  Labels are
-    fresh on every call (~0.1 s a box once its session and port list are cached)."""
+    """?box=<ip>: that box's ports; no box (or *): every box in parallel.
+    Read live on every call, read-only."""
     t = Topology()
     box = (request.args.get("box") or "").strip()
-    if box and box not in t.boxes:
+    if box and box != "*" and box not in t.boxes:
         return jsonify(success=False, error="%s is not in boxes.csv" % box), 400
-    ips = [box] if box else sorted(t.boxes)
+    ips = [box] if box and box != "*" else sorted(t.boxes)
     peers = _peers()
     with ThreadPoolExecutor(max_workers=len(ips)) as ex:
-        res = list(ex.map(lambda ip: _read_labels(ip, peers.get(ip, {})), ips))
+        res = list(ex.map(lambda ip: _overview(ip, peers.get(ip, {})), ips))
     return jsonify(success=True, boxes=res)
-
-
-@app.route("/api/portlist")
-def portlist():
-    """Every port of one box: label, up/down, speed, rx/tx.  Read live, read-only."""
-    try:
-        ip = _box_arg(request.args.get("box"))
-        model, family, ps = _with_box(ip, lambda b, ports: (
-            b.model, b.family, b.ports_overview(speed_cfg=b.family == "exe", ports=ports)))
-        return jsonify(success=True, ip=ip, model=model, family=family, t=time.time(), ports=ps)
-    except Exception as exc:
-        return jsonify(success=False, error=str(exc))
 
 
 def _audit(kind, ip, port, rec):
@@ -380,6 +412,10 @@ def portspeed():
             after = b.set_port_speed(port, value)
             return dict(opts), before_cfg, before, after
         opts, before_cfg, before, after = _with_box(ip, change)
+        with _cfg_lock:
+            c = _cfg.get(ip)
+        if c and port in c["ports"]:
+            c["ports"][port] = (after, c["ports"][port][1])
         frm, to = opts.get(before_cfg, before_cfg), opts.get(value, value)
         reboot = "auto" in (frm + to).lower()
         _audit("portspeed", ip, port, dict(label=before.get("label"), speed_from=frm, speed_to=to,

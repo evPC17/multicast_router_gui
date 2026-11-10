@@ -68,12 +68,14 @@
     #pick { position: absolute; z-index: 20; display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
             box-shadow: 0 8px 24px rgba(0,0,0,.45); min-width: 280px; max-width: 420px; max-height: 300px; overflow: auto; font-size: 12.5px; }
     #pick.show { display: block; }
-    #pick .it { display: grid; grid-template-columns: 46px 1fr; gap: 6px; padding: 5px 10px; cursor: pointer; }
+    #pick .it { display: grid; grid-template-columns: 46px 1fr auto; gap: 6px; padding: 5px 10px; cursor: pointer; }
     #pick .it.on, #pick .it:hover { background: var(--panel-2); }
     #pick .it .p { font-variant-numeric: tabular-nums; color: var(--muted); }
     #pick .it .peer { color: var(--muted); font-size: 11px; }
     #pick .note { padding: 6px 10px; color: var(--muted); }
     #pick .foot { display: flex; justify-content: space-between; padding: 4px 6px; border-top: 1px solid var(--line); position: sticky; bottom: 0; background: var(--panel); }
+    #pick .it .ps { font-size: 11px; white-space: nowrap; text-align: right; color: var(--muted); }
+    #pick .it .ps.up b { color: var(--ok); } #pick .it .ps.down b { color: #ff8a8d; }
     #pick mark { background: rgba(47, 140, 255, .35); color: inherit; border-radius: 2px; }
 
     /* progress */
@@ -169,6 +171,16 @@
     .pv .edit { display: flex; gap: 4px; align-items: center; }
     .pv .edit select { width: auto; padding: 3px 6px; font-size: 12px; }
     .pv .edit button { padding: 3px 8px; font-size: 12px; }
+    .pv .set { font-size: 11px; color: var(--muted); }
+    .pv .spdbtn { padding: 1px 7px; font-size: 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; color: var(--text); cursor: pointer; }
+    .pv .spdbtn:hover { border-color: var(--accent); color: var(--accent); }
+    .pv .set.diff { color: var(--warn); }
+    .pv td.box { white-space: nowrap; color: var(--muted); }
+    .pv td.peer { font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .pv td.use { white-space: nowrap; text-align: right; }
+    .pv td.use button { padding: 2px 7px; font-size: 11.5px; }
+    .pv mark { background: rgba(47, 140, 255, .35); color: inherit; border-radius: 2px; }
+    .card h2.ph { font-size: 14px; margin-bottom: 10px; }
     @media (max-width: 1150px) { main { grid-template-columns: 1fr; padding: 16px; } }
 </style>
 </head>
@@ -176,7 +188,6 @@
 <header>
     <h1>Multicast Router</h1>
     <span class="badge" id="badge">IDLE</span>
-    <a href="/classic">classic page</a>
 </header>
 
 <main>
@@ -241,13 +252,14 @@
         </div>
 
         <div class="card">
+            <h2 class="ph">Find a port</h2>
             <div class="pv-head">
-                <select id="pv-box"><option value="">Ports of… pick a router</option></select>
-                <input id="pv-q" placeholder="filter: port or label" autocomplete="off">
+                <select id="pv-box"><option value="">Pick a router…</option></select>
+                <input id="pv-q" placeholder="label, port or peer, e.g. twister, 5782ENC, 168.92" autocomplete="off">
                 <div class="seg" id="pv-seg"><button data-f="all" class="on">All</button><button data-f="up">Up</button><button data-f="down">Down</button></div>
                 <button class="link" onclick="loadPortList()" title="Read the ports again">↻</button>
             </div>
-            <div class="pv-meta" id="pv-meta">Up ports in green, down in red. Click a speed to change it.</div>
+            <div class="pv-meta" id="pv-meta">Up in green, down in red. Speed ▾ sets a port's speed; click a label to rename it; From / To fills the route.</div>
             <div class="pv-wrap" id="pv-wrap" style="display:none"><table class="pv" id="pv"></table></div>
         </div>
     </section>
@@ -407,7 +419,8 @@ function drawPick(filter = true) {
     let h = d.error ? `<div class="note" style="color:#ff8a8d">${esc(d.error)}</div>` : '';
     h += pickItems.slice(0, 150).map((p, k) => `<div class="it${k === pickOn ? ' on' : ''}" onmousedown="choose(${p.port})">` +
         `<span class="p">p${p.port}</span><span>${p.label ? mark(p.label, words) : '<span class="peer">(no label)</span>'}` +
-        (p.peer ? `<div class="peer">to ${mark(p.peer, words)}</div>` : '') + `</span></div>`).join('');
+        (p.peer ? `<div class="peer">to ${mark(p.peer, words)}</div>` : '') + `</span>` +
+        `<span class="ps ${p.up ? 'up' : 'down'}"><b>${p.up ? 'UP' : 'DOWN'}</b> ${esc(spdText(p))}</span></div>`).join('');
     if (!pickItems.length && !d.error) h += `<div class="note">No port matches${pickFor.idxOk ? ' (type idx 165 for an existing mapping)' : ''}.</div>`;
     h += `<div class="foot"><span class="note" style="padding:2px 4px">${d.ports.length} ports${pickFor.idxOk ? ' · or type idx N' : ''}</span>` +
          `<button class="link" onmousedown="event.preventDefault(); refreshPick()">Re-read labels</button></div>`;
@@ -795,91 +808,139 @@ let pv = null, pvFilter = 'all', pvEdit = null;
 const fmtSpeed = k => !k ? '—' : k >= 1e6 ? `${k / 1e6}G` : `${k / 1e3}M`;
 const fmtLoad = k => !k ? '0' : k >= 1e6 ? `${(k / 1e6).toFixed(2)}G` : k >= 1e3 ? `${(k / 1e3).toFixed(0)}M` : `${k}K`;
 
-async function loadPortList() {
+// "Speed": the actual link speed, plus what the port is set to when that differs
+// (Auto, or a down port).  g3 settings arrive a few seconds after the first read.
+// g3 names settings "10000 Mbps" / "Auto(10/100/1000)"; show them as 10G / Auto.
+const shortSet = s => { if (!s) return ''; const m = /^(\d+)\s*Mbps$/i.exec(s.trim());
+    return m ? fmtSpeed(+m[1] * 1000) : /^auto/i.test(s) ? 'Auto' : s; };
+function spdText(p) {
+    const act = p.up ? fmtSpeed(p.speed_kbps) : '';
+    const set = shortSet(p.speed_set);
+    if (!set) return act || '—';
+    if (!act) return `set ${set}`;
+    return set === act ? act : `${act} (set ${set})`;
+}
+
+let pvTimer = null, pvTries = 0;
+async function loadPortList(again = false) {
     const ip = $('pv-box').value;
-    pvEdit = null;
+    pvEdit = pvLabel = null;
+    clearTimeout(pvTimer);
+    pvTries = again ? pvTries + 1 : 0;
     if (!ip) { pv = null; $('pv-wrap').style.display = 'none'; return; }
-    $('pv-meta').textContent = `Reading ${ip}…`;
+    $('pv-meta').textContent = ip === '*' ? 'Reading every router…' : `Reading ${ip}…`;
     try {
-        const r = await api('/api/portlist?box=' + encodeURIComponent(ip));
+        const r = await api('/api/ports?box=' + encodeURIComponent(ip));
         if ($('pv-box').value !== ip) return;
-        pv = r;
+        pv = {all: ip === '*', boxes: r.boxes, t: Math.min(...r.boxes.map(b => b.t))};
+        r.boxes.forEach(b => { if (!b.error) portCache[b.ip] = Promise.resolve(b); });   // the picker reuses it
         drawPortList();
+        if (r.boxes.some(b => b.cfg_pending) && pvTries < 6)   // g3 speed settings still being read
+            pvTimer = setTimeout(() => { if (!pvEdit && !pvLabel && $('pv-box').value === ip) loadPortList(true); }, 6000);
     } catch (e) { $('pv-meta').innerHTML = `<span class="d">${esc(e.message)}</span>`; }
 }
+
+const pvPort = (ip, port) => pv.boxes.find(b => b.ip === ip).ports.find(x => x.port === port);
+const isMe = (o, ip, port) => !!o && o.ip === ip && o.port === port;
 
 function drawPortList() {
     if (!pv) return;
     const words = $('pv-q').value.trim().toLowerCase().replace(/^p(?=\d)/, '').split(/\s+/).filter(Boolean);
-    const up = pv.ports.filter(p => p.up).length;
-    const rows = pv.ports.filter(p => (pvFilter === 'all' || (pvFilter === 'up') === p.up) &&
-        words.every(w => `${p.port} ${p.label}`.toLowerCase().includes(w)));
-    $('pv-meta').innerHTML = `${esc(pv.ip)} ${esc(pv.model)} · <span class="u">${up} up</span> · <span class="d">${pv.ports.length - up} down</span>` +
-        ` · read ${new Date(pv.t * 1000).toLocaleTimeString()}${rows.length !== pv.ports.length ? ` · showing ${rows.length}` : ''}`;
-    let t = '<tr><th>Port</th><th>State</th><th>Speed</th><th style="text-align:right">Rx</th><th style="text-align:right">Tx</th><th>Label</th></tr>';
-    rows.forEach(p => {
-        const editing = pvEdit && pvEdit.port === p.port;
-        const spd = editing
+    const all = [];
+    pv.boxes.forEach(b => b.ports.forEach(p => all.push({...p, ip: b.ip})));
+    const up = all.filter(p => p.up).length;
+    const rows = all.filter(p => (pvFilter === 'all' || (pvFilter === 'up') === p.up) &&
+        words.every(w => `${pv.all ? p.ip + ' ' : ''}p${p.port} ${p.label} ${p.peer}`.toLowerCase().includes(w)));
+    const bad = pv.boxes.filter(b => b.error);
+    const pending = pv.boxes.some(b => b.cfg_pending);
+    $('pv-meta').innerHTML = (pv.all ? `${pv.boxes.length - bad.length} routers` : `${esc(pv.boxes[0].ip)} ${esc(pv.boxes[0].model)}`) +
+        ` · <span class="u">${up} up</span> · <span class="d">${all.length - up} down</span>` +
+        ` · read ${new Date(pv.t * 1000).toLocaleTimeString()}` +
+        (rows.length !== all.length ? ` · ${rows.length} match` : '') +
+        (pending ? ' · reading speed settings…' : '') +
+        (bad.length ? ` · <span class="d">no answer: ${bad.map(b => `${esc(b.ip)} (${esc(b.error)})`).join(', ')}</span>` : '');
+    const cols = pv.all ? 9 : 8;
+    let t = `<tr>${pv.all ? '<th>Router</th>' : ''}<th>Port</th><th>State</th><th>Speed</th><th style="text-align:right">Rx</th>` +
+            `<th style="text-align:right">Tx</th><th>Label</th><th>Link</th><th></th></tr>`;
+    rows.slice(0, 300).forEach(p => {
+        const a = `'${p.ip}',${p.port}`;
+        const act = p.up ? fmtSpeed(p.speed_kbps) : '—';
+        const spd = isMe(pvEdit, p.ip, p.port)
             ? `<span class="edit">${pvEdit.options ? `<select id="pv-sel">${pvEdit.options.map(o => `<option value="${esc(o.value)}"${o.value === pvEdit.current ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>` +
               `<button onclick="applySpeed()">Set</button>` : '<span class="pv-meta">reading…</span>'}<button class="link" onclick="pvEdit=null; drawPortList()">×</button></span>`
-            : `<span class="spd" onclick="editSpeed(${p.port})" title="Change speed">${fmtSpeed(p.speed_kbps)}</span>`;
-        const lbl = pvLabel === p.port
+            : `<button class="spdbtn" onclick="editSpeed(${a})" title="Set this port's speed">${act} ▾</button>` +
+              (shortSet(p.speed_set) && shortSet(p.speed_set) !== act ? ` <span class="set${p.up ? ' diff' : ''}" title="${esc(p.speed_set)}">set ${esc(shortSet(p.speed_set))}</span>` : '');
+        const lbl = isMe(pvLabel, p.ip, p.port)
             ? `<span class="edit"><input id="pv-lbl" maxlength="64" value="${esc(p.label)}" onkeydown="if(event.key==='Enter')saveLabel(); if(event.key==='Escape'){pvLabel=null; drawPortList()}">` +
               `<button onclick="saveLabel()">Save</button><button class="link" onclick="pvLabel=null; drawPortList()">×</button></span>`
-            : `<span class="spd" onclick="pvLabel=${p.port}; drawPortList(); $('pv-lbl').focus()" title="Rename this port">${p.label ? esc(p.label) : '<span style="color:var(--muted)">add label</span>'}</span>`;
-        t += `<tr class="${p.up ? 'up' : 'down'}"><td>p${p.port}</td><td class="st"><span class="dot"></span>${p.up ? 'UP' : 'DOWN'}</td>` +
+            : `<span class="spd" onclick="pvLabel={ip:'${p.ip}',port:${p.port}}; drawPortList(); $('pv-lbl').focus()" title="Rename this port">${p.label ? mark(p.label, words) : '<span style="color:var(--muted)">add label</span>'}</span>`;
+        t += `<tr class="${p.up ? 'up' : 'down'}">${pv.all ? `<td class="box">${mark(p.ip, words)}</td>` : ''}<td>p${p.port}</td>` +
+             `<td class="st"><span class="dot"></span>${p.up ? 'UP' : 'DOWN'}</td>` +
              `<td>${spd}</td><td class="num">${fmtLoad(p.rx_kbps)}</td><td class="num">${fmtLoad(p.tx_kbps)}</td>` +
-             `<td class="lbl">${lbl}</td></tr>`;
+             `<td class="lbl">${lbl}</td><td class="peer">${p.peer ? mark(p.peer, words) : ''}</td>` +
+             `<td class="use"><button onclick="usePort('src',${a})" title="Route from this port">From</button> ` +
+             `<button onclick="usePort('dst',${a})" title="Route to this port">To</button></td></tr>`;
     });
-    if (!rows.length) t += '<tr><td colspan="6" style="color:var(--muted)">No port matches.</td></tr>';
+    if (!rows.length) t += `<tr><td colspan="${cols}" style="color:var(--muted)">No port matches.</td></tr>`;
+    else if (rows.length > 300) t += `<tr><td colspan="${cols}" style="color:var(--muted)">… ${rows.length - 300} more, narrow the search.</td></tr>`;
     $('pv').innerHTML = t;
     $('pv-wrap').style.display = 'block';
 }
 
-let pvLabel = null;                       // port whose label is being edited
+// From / To: put this box and port on the route line.
+function usePort(side, ip, port) {
+    const box = $(side === 'src' ? 'src-box' : 'dst-box'), inp = $(side === 'src' ? 'in-port' : 'out-port');
+    box.value = ip;
+    box.dispatchEvent(new Event('change'));
+    inp.value = port;
+    inp.classList.remove('bad');
+    inp.dispatchEvent(new Event('change'));
+    showBanner('plan', `${side === 'src' ? 'From' : 'To'} set to <b>${esc(ip)} p${port}</b>.`);
+}
+
+let pvLabel = null;                       // {ip, port} whose label is being edited
 async function saveLabel() {
-    const p = pv.ports.find(x => x.port === pvLabel), text = $('pv-lbl').value.trim();
+    const {ip, port} = pvLabel, p = pvPort(ip, port), text = $('pv-lbl').value.trim();
     if (text === p.label) { pvLabel = null; return drawPortList(); }
     try {
-        const r = await api('/api/portlabel', {box: pv.ip, port: p.port, label: text});
-        showBanner(r.ok ? 'ok' : 'bad', `${esc(pv.ip)} p${p.port} renamed: "${esc(p.label || '—')}" → "${esc(r.label || '—')}"` + (r.ok ? '' : ' (read back differs)'));
-        p.label = r.label;
-        delete portCache[pv.ip];            // the port picker re-reads this box
+        const r = await api('/api/portlabel', {box: ip, port, label: text});
+        showBanner(r.ok ? 'ok' : 'bad', `${esc(ip)} p${port} renamed: "${esc(p.label || '—')}" → "${esc(r.label || '—')}"` + (r.ok ? '' : ' (read back differs)'));
+        p.label = r.label;                // same object the picker holds for this box
     } catch (e) { return showBanner('bad', esc(e.message)); }
     pvLabel = null;
     drawPortList();
 }
 
-async function editSpeed(port) {
-    const p = pv.ports.find(x => x.port === port);
-    pvEdit = {port, current: p.speed_cfg, options: p.speed_options.length ? p.speed_options : null};
+async function editSpeed(ip, port) {
+    const p = pvPort(ip, port);
+    pvEdit = {ip, port, current: p.speed_cfg, options: p.speed_options.length ? p.speed_options : null};
     drawPortList();
-    if (!pvEdit.options) {                // g3: one json read for this port
+    if (!pvEdit.options) {                // g3 settings not read yet: this port only
         try {
-            const r = await api(`/api/portspeed?box=${encodeURIComponent(pv.ip)}&port=${port}`);
-            if (pvEdit && pvEdit.port === port) { pvEdit.current = r.current; pvEdit.options = r.options; drawPortList(); }
+            const r = await api(`/api/portspeed?box=${encodeURIComponent(ip)}&port=${port}`);
+            if (isMe(pvEdit, ip, port)) { pvEdit.current = r.current; pvEdit.options = r.options; drawPortList(); }
         } catch (e) { pvEdit = null; drawPortList(); showBanner('bad', esc(e.message)); }
     }
 }
 
 async function applySpeed() {
-    const p = pv.ports.find(x => x.port === pvEdit.port), value = $('pv-sel').value;
+    const {ip, port} = pvEdit, p = pvPort(ip, port), value = $('pv-sel').value;
     const label = v => (pvEdit.options.find(o => o.value === v) || {}).label || v;
     if (value === pvEdit.current) { pvEdit = null; return drawPortList(); }
     const auto = /auto/i.test(label(value) + label(pvEdit.current));
     const traffic = p.rx_kbps || p.tx_kbps ? `\nIt is carrying traffic now: rx ${fmtLoad(p.rx_kbps)}, tx ${fmtLoad(p.tx_kbps)}.` : '';
-    if (!confirm(`Change ${pv.ip} p${p.port}${p.label ? ' (' + p.label + ')' : ''}\nfrom ${label(pvEdit.current)} to ${label(value)}?\n\n` +
+    if (!confirm(`Change ${ip} p${port}${p.label ? ' (' + p.label + ')' : ''}\nfrom ${label(pvEdit.current)} to ${label(value)}?\n\n` +
                  (auto ? 'To or from Auto takes effect only after a CARD REBOOT, which drops every port on that card. ' +
                          'The setting is written now; reboot the card yourself when it is safe.\n'
                        : 'The link drops while it renegotiates, and the far end must match.') +
                  `${traffic}\nShared equipment.`)) return;
     try {
-        const r = await api('/api/portspeed', {box: pv.ip, port: p.port, value});
-        showBanner(r.ok ? (r.needs_reboot ? 'plan' : 'ok') : 'bad', `${esc(pv.ip)} p${p.port}: speed set to ${esc(label(r.current))}` +
+        const r = await api('/api/portspeed', {box: ip, port, value});
+        showBanner(r.ok ? (r.needs_reboot ? 'plan' : 'ok') : 'bad', `${esc(ip)} p${port}: speed set to ${esc(label(r.current))}` +
             (!r.ok ? ' (read back differs).' : r.needs_reboot ? '. <b>Takes effect after a card reboot.</b>' : '.'));
     } catch (e) { return showBanner('bad', esc(e.message)); }
     pvEdit = null;
-    setTimeout(loadPortList, 2500);       // let the link renegotiate before reading it
+    setTimeout(() => loadPortList(), 2500);       // let the link renegotiate before reading it
 }
 
 // ---------------------------------------------------------------- misc
@@ -918,8 +979,8 @@ async function init() {
     const opts = topo.boxes.map(b => `<option value="${b.ip}">${b.ip} · ${esc(b.model || b.kind)}</option>`).join('');
     $('src-box').innerHTML = opts;
     $('dst-box').innerHTML = opts;
-    $('pv-box').innerHTML = '<option value="">Ports of… pick a router</option>' + opts;
-    $('pv-box').addEventListener('change', loadPortList);
+    $('pv-box').innerHTML = '<option value="">Pick a router…</option><option value="*">All routers</option>' + opts;
+    $('pv-box').addEventListener('change', () => loadPortList());
     $('pv-q').addEventListener('input', drawPortList);
     $('pv-seg').querySelectorAll('button').forEach(b => b.onclick = () => {
         pvFilter = b.dataset.f;
