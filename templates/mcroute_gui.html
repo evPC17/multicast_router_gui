@@ -180,7 +180,15 @@
     .pv td.use { white-space: nowrap; text-align: right; }
     .pv td.use button { padding: 2px 7px; font-size: 11.5px; }
     .pv mark { background: rgba(47, 140, 255, .35); color: inherit; border-radius: 2px; }
-    .card h2.ph { font-size: 14px; margin-bottom: 10px; }
+    .tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+    .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 6px 12px; font-size: 13.5px; font-weight: 600; }
+    .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+    .sd-head { display: grid; grid-template-columns: minmax(170px, 260px) 90px 1fr auto; gap: 8px; align-items: center; }
+    .sd-dest { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; font-size: 13px; }
+    .sd-dest select { width: auto; min-width: 200px; } .sd-dest input { width: 90px; }
+    .pv tr.sdr { cursor: pointer; } .pv tr.sdr:hover td { background: var(--panel-2); }
+    .pv tr.sdr.sel td { background: rgba(47, 140, 255, .12); }
+    .pv input[type=checkbox] { width: auto; margin: 0; }
     @media (max-width: 1150px) { main { grid-template-columns: 1fr; padding: 16px; } }
 </style>
 </head>
@@ -252,7 +260,8 @@
         </div>
 
         <div class="card">
-            <h2 class="ph">Find a port</h2>
+            <div class="tabs" id="tabs"><button data-t="find" class="on" onclick="showTab('find')">Find a port</button><button data-t="disc" onclick="showTab('disc')">Source discovery</button></div>
+            <div id="t-find">
             <div class="pv-head">
                 <select id="pv-box"><option value="">Pick a router…</option></select>
                 <input id="pv-q" placeholder="label, port or peer, e.g. twister, 5782ENC, 168.92" autocomplete="off">
@@ -261,6 +270,24 @@
             </div>
             <div class="pv-meta" id="pv-meta">Up in green, down in red. Speed ▾ sets a port's speed; click a label to rename it; From / To fills the route.</div>
             <div class="pv-wrap" id="pv-wrap" style="display:none"><table class="pv" id="pv"></table></div>
+            </div>
+            <div id="t-disc" style="display:none">
+                <div class="sd-head">
+                    <select id="sd-box"><option value="">Pick a router…</option></select>
+                    <input id="sd-port" placeholder="port" autocomplete="off" title="The ingress port whose discovery table to read">
+                    <input id="sd-q" placeholder="filter: multicast or source IP" autocomplete="off">
+                    <button class="link" onclick="loadDisc()" title="Read the discovery table again">↻</button>
+                </div>
+                <div class="pv-meta" id="sd-meta">Pick a router and the port the streams arrive on. Tick streams, pick where they go, then load them into the route.</div>
+                <div class="pv-wrap" id="sd-wrap" style="display:none"><table class="pv" id="sd"></table></div>
+                <div class="sd-dest" id="sd-dest" style="display:none">
+                    <span>Send to</span>
+                    <select id="sd-dbox"></select>
+                    <input id="sd-dport" placeholder="port" autocomplete="off">
+                    <button onclick="useDisc(false)" title="Fill the route form; nothing is written">Load into route</button>
+                    <button onclick="useDisc(true)" title="Fill the route form and start a dry run (writes nothing)">Load + dry run</button>
+                </div>
+            </div>
         </div>
     </section>
 </main>
@@ -416,6 +443,10 @@ function drawPick(filter = true) {
         const hay = `${p.port} ${p.label} ${p.peer}`.toLowerCase();
         return words.every(w => /^\d+$/.test(w) && words.length === 1 ? String(p.port).startsWith(w) || hay.includes(w) : hay.includes(w));
     });
+    if (words.length === 1 && /^\d+$/.test(words[0])) {      // a number: that port first, then p3x, then labels
+        const w = words[0], rank = p => String(p.port) === w ? 0 : String(p.port).startsWith(w) ? 1 : 2;
+        pickItems.sort((a, b) => rank(a) - rank(b) || a.port - b.port);
+    }
     let h = d.error ? `<div class="note" style="color:#ff8a8d">${esc(d.error)}</div>` : '';
     h += pickItems.slice(0, 150).map((p, k) => `<div class="it${k === pickOn ? ' on' : ''}" onmousedown="choose(${p.port})">` +
         `<span class="p">p${p.port}</span><span>${p.label ? mark(p.label, words) : '<span class="peer">(no label)</span>'}` +
@@ -879,7 +910,8 @@ function drawPortList() {
              `<td>${spd}</td><td class="num">${fmtLoad(p.rx_kbps)}</td><td class="num">${fmtLoad(p.tx_kbps)}</td>` +
              `<td class="lbl">${lbl}</td><td class="peer">${p.peer ? mark(p.peer, words) : ''}</td>` +
              `<td class="use"><button onclick="usePort('src',${a})" title="Route from this port">From</button> ` +
-             `<button onclick="usePort('dst',${a})" title="Route to this port">To</button></td></tr>`;
+             `<button onclick="usePort('dst',${a})" title="Route to this port">To</button> ` +
+             `<button onclick="openDisc(${a})" title="Streams arriving on this port">Sources</button></td></tr>`;
     });
     if (!rows.length) t += `<tr><td colspan="${cols}" style="color:var(--muted)">No port matches.</td></tr>`;
     else if (rows.length > 300) t += `<tr><td colspan="${cols}" style="color:var(--muted)">… ${rows.length - 300} more, narrow the search.</td></tr>`;
@@ -943,6 +975,102 @@ async function applySpeed() {
     setTimeout(() => loadPortList(), 2500);       // let the link renegotiate before reading it
 }
 
+// ---------------------------------------------------------------- source discovery
+// Pick a router and an ingress port: every stream the box sees arriving there
+// (multicast, source IP, VLAN), with its mapped index if it already has one.
+// Tick streams, pick any router / port as the destination, and they are loaded
+// into the route form (From = this port, To = the destination).  Read-only until
+// you press Route.
+let sd = null, sdSel = new Set();
+const sdKey = r => `${r.mcast}|${r.srcip}|${r.vlan}`;
+
+function showTab(t) {
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+    $('t-find').style.display = t === 'find' ? '' : 'none';
+    $('t-disc').style.display = t === 'disc' ? '' : 'none';
+}
+
+function openDisc(ip, port) {
+    showTab('disc');
+    $('sd-box').value = ip;
+    $('sd-port').value = port;
+    loadDisc();
+}
+
+async function loadDisc() {
+    const ip = $('sd-box').value, port = parsePort($('sd-port').value);
+    if (!ip || !port) { sd = null; $('sd-wrap').style.display = $('sd-dest').style.display = 'none'; return; }
+    $('sd-meta').textContent = `Reading the discovery table of ${ip} p${port}…`;
+    try {
+        const r = await api(`/api/discovery?box=${encodeURIComponent(ip)}&port=${port}`);
+        if ($('sd-box').value !== ip || parsePort($('sd-port').value) !== String(port)) return;
+        if (!sd || sd.ip !== ip || sd.port !== r.port) sdSel = new Set();
+        sd = r;
+        drawDisc();
+    } catch (e) {
+        sd = null;
+        $('sd-wrap').style.display = $('sd-dest').style.display = 'none';
+        $('sd-meta').innerHTML = `<span class="d">${esc(e.message)}</span>`;
+    }
+}
+
+function drawDisc() {
+    if (!sd) return;
+    const words = $('sd-q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = sd.sources.filter(r => words.every(w => `${r.mcast} ${r.srcip} ${r.mapped ? 'idx ' + r.mapped : ''}`.toLowerCase().includes(w)));
+    const mapped = sd.sources.filter(r => r.mapped).length;
+    $('sd-meta').innerHTML = `${esc(sd.ip)} p${sd.port}${sd.label ? ' · ' + esc(sd.label) : ''} · ${sd.sources.length} streams, ${mapped} mapped` +
+        ` · read ${new Date(sd.t * 1000).toLocaleTimeString()}` + (rows.length !== sd.sources.length ? ` · ${rows.length} match` : '') +
+        (sdSel.size ? ` · <b>${sdSel.size} selected</b>` : '') +
+        (sd.sources.length ? '' : ' · <span class="d">nothing listed (a stream can still be arriving without showing here)</span>');
+    const allOn = rows.length && rows.every(r => sdSel.has(sdKey(r)));
+    let t = `<tr><th><input type="checkbox" ${allOn ? 'checked' : ''} onclick="sdAll(this.checked)" title="Select every shown stream"></th>` +
+            `<th>Multicast</th><th>Source IP</th><th>VLAN</th><th>Mapped</th>` +
+            `<th style="text-align:right" title="Mapped streams only. 0 can also mean bandwidth monitoring is off for that source.">Bandwidth</th></tr>`;
+    rows.slice(0, 500).forEach(r => {
+        const k = sdKey(r), on = sdSel.has(k);
+        t += `<tr class="sdr${on ? ' sel' : ''}" onclick="sdToggle('${esc(k)}')">` +
+             `<td><input type="checkbox" ${on ? 'checked' : ''} onclick="event.stopPropagation(); sdToggle('${esc(k)}')"></td>` +
+             `<td>${mark(r.mcast, words)}</td><td>${mark(r.srcip, words)}</td><td>${r.vlan}</td>` +
+             `<td>${r.mapped ? `idx ${r.mapped}` : '<span style="color:var(--muted)">—</span>'}</td>` +
+             `<td class="num">${r.mapped ? fmtLoad(r.bw_kbps) : ''}</td></tr>`;
+    });
+    if (!rows.length) t += `<tr><td colspan="6" style="color:var(--muted)">${sd.sources.length ? 'No stream matches.' : 'No streams in discovery on this port.'}</td></tr>`;
+    else if (rows.length > 500) t += `<tr><td colspan="6" style="color:var(--muted)">… ${rows.length - 500} more, narrow the filter.</td></tr>`;
+    $('sd').innerHTML = t;
+    $('sd-wrap').style.display = 'block';
+    $('sd-dest').style.display = sd.sources.length ? 'flex' : 'none';
+}
+
+function sdToggle(k) { sdSel.has(k) ? sdSel.delete(k) : sdSel.add(k); drawDisc(); }
+function sdAll(on) {
+    const words = $('sd-q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    sd.sources.filter(r => words.every(w => `${r.mcast} ${r.srcip}`.toLowerCase().includes(w)))
+        .forEach(r => on ? sdSel.add(sdKey(r)) : sdSel.delete(sdKey(r)));
+    drawDisc();
+}
+
+// Load the ticked streams into the route form; dry = also start a dry run.
+function useDisc(dry) {
+    if (running) return showBanner('bad', 'A run is in progress.');
+    const sel = sd ? sd.sources.filter(r => sdSel.has(sdKey(r))) : [];
+    if (!sel.length) return showBanner('bad', 'Tick at least one stream.');
+    const dbox = $('sd-dbox').value, dport = parsePort($('sd-dport').value);
+    if (!dport) { $('sd-dport').classList.add('bad'); return showBanner('bad', 'Pick the destination port.'); }
+    if (dbox === sd.ip && dport === String(sd.port)) return showBanner('bad', 'The destination is the port the streams arrive on.');
+    const set = (id, v) => { $(id).value = v; $(id).classList.remove('bad'); $(id).dispatchEvent(new Event('change')); };
+    set('src-box', sd.ip); set('in-port', sd.port);
+    set('dst-box', dbox); set('out-port', dport);
+    // a stream that is already mapped is used as "idx N", so Remove never clears that mapping
+    setRows(sel.map(r => ({mcast: r.mcast, srcip: r.srcip, src_idx: r.mapped || '', in_port: ''})));
+    // The VLAN option is left alone: on auto each hop copies the VLAN of the other
+    // sources on its own port, which is what a multi-hop path needs.
+    const vlans = [...new Set(sel.map(r => r.vlan))];
+    showBanner('plan', `${sel.length} stream${sel.length > 1 ? 's' : ''} loaded: <b>${esc(sd.ip)} p${sd.port}</b> → <b>${esc(dbox)} p${dport}</b>. ` +
+        `The stream list was replaced. Discovered VLAN ${vlans.join(', ')}.` + (dry ? '' : ' Press Dry run, then Route.'));
+    if (dry) start(false, false);
+}
+
 // ---------------------------------------------------------------- misc
 function logLine(text, cls) {
     const log = $('log'), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
@@ -981,6 +1109,15 @@ async function init() {
     $('dst-box').innerHTML = opts;
     $('pv-box').innerHTML = '<option value="">Pick a router…</option><option value="*">All routers</option>' + opts;
     $('pv-box').addEventListener('change', () => loadPortList());
+    $('sd-box').innerHTML = '<option value="">Pick a router…</option>' + opts;
+    $('sd-dbox').innerHTML = opts;
+    $('sd-box').addEventListener('change', () => { $('sd-port').value = ''; sd = null; loadDisc(); portsOf($('sd-box').value); });
+    $('sd-port').addEventListener('change', loadDisc);
+    $('sd-q').addEventListener('input', drawDisc);
+    $('sd-dport').addEventListener('input', () => $('sd-dport').classList.remove('bad'));
+    $('sd-dbox').addEventListener('change', () => { $('sd-dport').value = ''; portsOf($('sd-dbox').value); });
+    attachPicker($('sd-port'), () => $('sd-box').value, false);
+    attachPicker($('sd-dport'), () => $('sd-dbox').value, false);
     $('pv-q').addEventListener('input', drawPortList);
     $('pv-seg').querySelectorAll('button').forEach(b => b.onclick = () => {
         pvFilter = b.dataset.f;

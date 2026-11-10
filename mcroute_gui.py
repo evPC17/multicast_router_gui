@@ -379,6 +379,36 @@ def ports():
     return jsonify(success=True, boxes=res)
 
 
+@app.route("/api/discovery")
+def discovery():
+    """?box=&port=: the source discovery table of one ingress port -- every
+    (multicast, source IP, VLAN) the box sees arriving there, its mapped index if
+    one exists, and that mapping's detected bandwidth.  Read-only.  Not being
+    listed here does not prove a stream is absent (239.123.10.8, 2026-09-24)."""
+    try:
+        ip, port = _box_arg(request.args.get("box")), int(request.args.get("port"))
+
+        def read(b, ports):
+            if port not in ports:
+                raise ValueError("%s has no port %d" % (ip, port))
+            seen = {}                       # the g3 table can list a stream twice
+            for r in b.discovery(port):
+                k = (r["mcast"], r["srcip"], r["vlan"])
+                if k not in seen or (r["mapped"] and not seen[k]["mapped"]):
+                    seen[k] = r
+            rows = list(seen.values())
+            idxs = sorted({r["mapped"] for r in rows if r["mapped"]})
+            bw = b.get([("%s.%d@i" % (b.v["bw"], i - 1), "integer") for i in idxs]) if idxs else {}
+            for r in rows:
+                r["bw_kbps"] = bw.get("%s.%d@i" % (b.v["bw"], r["mapped"] - 1)) if r["mapped"] else None
+            return b.model, b.port_labels([port])[port], rows
+        model, label, rows = _with_box(ip, read)
+        return jsonify(success=True, ip=ip, port=port, model=model, label=label,
+                       t=time.time(), sources=rows)
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc))
+
+
 def _audit(kind, ip, port, rec):
     """Every change made from the ports panel is kept in runs/."""
     os.makedirs(RUNS_DIR, exist_ok=True)

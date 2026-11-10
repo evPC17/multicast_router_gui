@@ -66,7 +66,25 @@ or by All / Up / Down. **From** / **To** on a row puts that box and port on the 
   differs (Auto, or a down port). g3 settings come from a slow json read (~10 s for
   32 ports), done once per box in the background and kept; the list fills them in
   a few seconds later.
-- **Speed ▾** opens that port's speed options. The page asks first; the server refuses while a run is
+- **Sources** on a row opens that port in the Source discovery tab.
+- **Speed ▾** opens that port's speed options.
+
+**Source discovery tab (2026-11-10):** pick a router and an ingress port to list
+every stream the box sees arriving there (`/api/discovery`, read-only): multicast,
+source IP, VLAN, mapped index, and the mapping's bandwidth (64) when it has one.
+- **Duplicates:** the g3 table lists some streams twice (168.41 p3: 6 rows, 3 streams);
+  they are merged.
+- **Loading streams:** tick streams, pick **Send to** (any router, any port), then
+  **Load into route** or **Load + dry run**. This fills From = that port, To = the
+  destination, and one stream row each, replacing the stream list. Nothing is
+  written until you press Route.
+- **Mapped streams** go in as `idx N`, so Remove un-routes them but never clears the
+  existing mapping.
+- **VLAN:** the loader does not touch the VLAN option. On auto each hop copies its
+  own port's VLAN, and they differ along a path (239.168.253.1: VLAN 1 on 154.39,
+  0 on 168.41, 1 on 192.179).
+- **Not listed does not mean absent.** A stream can arrive without appearing in
+  discovery (239.123.10.8, 2026-09-24). The page asks first; the server refuses while a run is
   going and logs each change to `runs/*_portspeed_*.jsonl`.
 - **g3:** varid 307 (json, `{"state": {"value": v}}`), options read from the port.
   A change to or from **Auto** is written, but only after a confirm warning that it
