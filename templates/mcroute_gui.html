@@ -61,8 +61,8 @@
     .check input { width: auto; }
 
     .actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-    .actions .go { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    .actions .rm { color: #ff8a8d; border-color: rgba(229, 72, 77, .55); }
+    .actions .go, .sd-dest .go { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .actions .rm, .sd-dest .rm { color: #ff8a8d; border-color: rgba(229, 72, 77, .55); }
 
     /* port picker */
     #pick { position: absolute; z-index: 20; display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
@@ -189,6 +189,12 @@
     .pv tr.sdr { cursor: pointer; } .pv tr.sdr:hover td { background: var(--panel-2); }
     .pv tr.sdr.sel td { background: rgba(47, 140, 255, .12); }
     .pv input[type=checkbox] { width: auto; margin: 0; }
+    .pv td.rlto { white-space: nowrap; }
+    .pv td.rlto select { width: auto; max-width: 150px; padding: 3px 5px; font-size: 12px; }
+    .pv td.rlto input { width: 64px; padding: 3px 6px; font-size: 12px; margin-left: 4px; }
+    .rls { font-size: 11px; font-weight: 600; color: var(--muted); }
+    .rls.running { color: var(--accent); } .rls.routed, .rls.removed { color: var(--ok); }
+    .rls.failed { color: #ff8a8d; } .rls.reverted, .rls.stopped { color: var(--warn); } .rls.dry { color: var(--plan); }
     @media (max-width: 1150px) { main { grid-template-columns: 1fr; padding: 16px; } }
 </style>
 </head>
@@ -260,7 +266,7 @@
         </div>
 
         <div class="card">
-            <div class="tabs" id="tabs"><button data-t="find" class="on" onclick="showTab('find')">Find a port</button><button data-t="disc" onclick="showTab('disc')">Source discovery</button></div>
+            <div class="tabs" id="tabs"><button data-t="find" class="on" onclick="showTab('find')">Find a port</button><button data-t="disc" onclick="showTab('disc')">Source discovery</button><button data-t="list" onclick="showTab('list')">Route list <span id="rl-n"></span></button></div>
             <div id="t-find">
             <div class="pv-head">
                 <select id="pv-box"><option value="">Pick a router…</option></select>
@@ -286,7 +292,25 @@
                     <input id="sd-dport" placeholder="port" autocomplete="off">
                     <button onclick="useDisc(false)" title="Fill the route form; nothing is written">Load into route</button>
                     <button onclick="useDisc(true)" title="Fill the route form and start a dry run (writes nothing)">Load + dry run</button>
+                    <button onclick="addDiscToList()" title="Collect the ticked streams in the Route list (To is optional here), then add more from other ports / routers">+ Add to list</button>
                 </div>
+            </div>
+            <div id="t-list" style="display:none">
+                <div class="pv-meta" id="rl-meta"></div>
+                <div class="pv-wrap" id="rl-wrap" style="display:none"><table class="pv" id="rl"></table></div>
+                <div class="sd-dest">
+                    <span>To for ticked</span>
+                    <select id="rl-dbox"></select>
+                    <input id="rl-dport" placeholder="port" autocomplete="off">
+                    <button onclick="rlSetTo()" title="Set this To on every ticked stream">Apply</button>
+                </div>
+                <div class="sd-dest">
+                    <button id="rl-dry" onclick="runList(false, false)" title="Read every box on every path; writes nothing">Dry run list</button>
+                    <button id="rl-go" class="go" onclick="runList(true, false)" title="Route the ticked streams (asks first)">Route list</button>
+                    <button id="rl-rm" class="rm" onclick="runList(true, true)" title="Un-route and delete the ticked streams (asks first)">Remove list</button>
+                    <button class="link" onclick="rlClear()" title="Empty the list (the routers are not touched)">Clear list</button>
+                </div>
+                <div class="pv-meta">Options (VLAN, expected rate, all or nothing) come from the route form. Streams are grouped by From → To router; groups run one after another, and Cancel + revert covers all of them.</div>
             </div>
         </div>
     </section>
@@ -538,6 +562,11 @@ function sync() {
         : 'Stop at the next safe point and undo everything this run wrote.';
     $('btn-go').disabled = running;
     $('btn-rm').disabled = running;
+    $('rl-dry').textContent = running ? $('btn-dry').textContent : 'Dry run list';
+    $('rl-dry').disabled = $('btn-dry').disabled;
+    $('rl-dry').classList.toggle('rm', running && runLive);
+    $('rl-dry').title = running ? $('btn-dry').title : 'Read every box on every path; writes nothing';
+    $('rl-go').disabled = $('rl-rm').disabled = running;
     $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : 'IDLE';
     $('badge').classList.toggle('live', running && runLive);
 }
@@ -648,6 +677,7 @@ function setCell(k, n, patch) { if (cells[k]) cells[k][n] = {...(cells[k][n] || 
 const activeFlows = () => flowList.map((_, k) => k).filter(k => !flowFailed[k]);
 
 function applyEvent(ev) {
+    if (batchMode && ['group_start', 'group_done', 'cancelled', 'stopped'].includes(ev.kind)) listEvent(ev);
     switch (ev.kind) {
         case 'log': {
             const l = ev.line;
@@ -755,6 +785,7 @@ function finish(ok) {
     clearInterval(polling); polling = null;
     hopMeta.forEach(m => m.active = false);
     sync();
+    if (batchMode) { drawList(); finishList(ok); return render(); }
     const name = flowList.length > 1 ? `${flowList.length} streams` : (flowList[0] ? flowList[0].mcast : '');
     const nOk = flowFailed.filter(f => !f).length;
     if (stopped) { $('run-title').textContent = `${name} — dry run stopped`; showBanner('plan', 'Stopped. Nothing was written.'); return render(); }
@@ -801,7 +832,12 @@ async function poll() {
 }
 
 async function start(live, undo) {
-    if (running) {                       // the Dry run button is Stop / Cancel + revert while a run is going
+    if (running) return stopRun();       // the Dry run button is Stop / Cancel + revert while a run is going
+    batchMode = false;
+    return startForm(live, undo);
+}
+
+function stopRun() {
         if (stopping) return;
         if (runLive && !confirm(runUndo
                 ? 'Stop the Remove at the next safe point?\n\nWhat it has already removed stays removed.'
@@ -809,8 +845,9 @@ async function start(live, undo) {
                   'everything it wrote, on every hop, including streams that had already finished. Copies it took off a port are put back.')) return;
         stopping = true; sync();
         api(runLive ? '/api/cancel' : '/api/stop', {}).catch(e => { stopping = false; sync(); showBanner('bad', esc(e.message)); });
-        return;
-    }
+}
+
+async function startForm(live, undo) {
     let b;
     try { b = body(live, undo); } catch (e) { return showBanner('bad', esc(e.message)); }
     if (!b.flows.length) { focusLast(); return showBanner('bad', 'Enter a multicast.'); }
@@ -1010,8 +1047,7 @@ const sdKey = r => `${r.mcast}|${r.srcip}|${r.vlan}`;
 
 function showTab(t) {
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
-    $('t-find').style.display = t === 'find' ? '' : 'none';
-    $('t-disc').style.display = t === 'disc' ? '' : 'none';
+    ['find', 'disc', 'list'].forEach(k => $('t-' + k).style.display = t === k ? '' : 'none');
 }
 
 function openDisc(ip, port) {
@@ -1095,6 +1131,180 @@ function useDisc(dry) {
     if (dry) start(false, false);
 }
 
+// ---------------------------------------------------------------- route list
+// Streams collected from any router / port (Source discovery -> Add to list),
+// each with its own To.  Run together: the server groups them by From / To
+// router and runs the groups one after another as one job; Cancel + revert
+// covers all of them.  Kept in this browser (localStorage).
+let rlist = [], rlSeq = 1, batchMode = false, batchIds = [];
+const short = ip => String(ip || '').split('.').slice(-2).join('.');
+const LIST_KEY = 'mcroute-list';
+
+function rlSave() {
+    try { localStorage.setItem(LIST_KEY, JSON.stringify(rlist.map(({status, detail, ...x}) => x))); } catch (e) { /* storage blocked */ }
+}
+function rlLoad() {
+    try { rlist = JSON.parse(localStorage.getItem(LIST_KEY) || '[]'); } catch (e) { rlist = []; }
+    rlSeq = rlist.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
+}
+
+function addDiscToList() {
+    const sel = sd ? sd.sources.filter(r => sdSel.has(sdKey(r))) : [];
+    if (!sel.length) return showBanner('bad', 'Tick at least one stream.');
+    const dbox = $('sd-dbox').value, dport = parsePort($('sd-dport').value) || '';
+    let added = 0;
+    sel.forEach(r => {
+        const it = {src_box: sd.ip, in_port: String(sd.port), src_idx: r.mapped ? String(r.mapped) : '',
+                    mcast: r.mcast, srcip: r.srcip, vlan: r.vlan, src_label: sd.label || '',
+                    dst_box: dport ? dbox : '', out_port: dport, on: true};
+        if (rlist.some(x => x.src_box === it.src_box && x.in_port === it.in_port && x.mcast === it.mcast &&
+                            x.srcip === it.srcip && x.dst_box === it.dst_box && x.out_port === it.out_port)) return;
+        rlist.push({id: rlSeq++, ...it});
+        added++;
+    });
+    rlSave(); drawList();
+    showBanner('plan', `Added ${added} stream${added === 1 ? '' : 's'} from <b>${esc(sd.ip)} p${sd.port}</b> to the route list (${rlist.length} in it)` +
+        (added < sel.length ? `; ${sel.length - added} already there` : '') + (dport ? '.' : '. Set their To in the Route list tab.'));
+    sdSel = new Set(); drawDisc();
+}
+
+function drawList() {
+    $('rl-n').textContent = rlist.length ? `(${rlist.length})` : '';
+    const on = rlist.filter(x => x.on), noTo = on.filter(x => !x.dst_box || !parsePort(x.out_port)).length;
+    const groups = new Set(on.map(x => `${x.src_box}>${x.dst_box}`)).size;
+    $('rl-meta').innerHTML = !rlist.length
+        ? 'Empty. In Source discovery, tick streams on any router / port and press <b>Add to list</b>.'
+        : `${rlist.length} stream${rlist.length === 1 ? '' : 's'} · <b>${on.length} ticked</b>` +
+          (on.length ? ` · ${groups} From → To router pair${groups === 1 ? '' : 's'}, run one after another` : '') +
+          (noTo ? ` · <span class="d">${noTo} ticked without a To port</span>` : '');
+    const opts = topo.boxes.map(b => `<option value="${b.ip}">${b.ip} · ${esc(b.model || b.kind)}</option>`).join('');
+    const allOn = rlist.length && rlist.every(x => x.on);
+    let t = `<tr><th><input type="checkbox" ${allOn ? 'checked' : ''} onclick="rlAll(this.checked)" title="Tick every stream"></th>` +
+            `<th>Multicast</th><th>Source IP</th><th>From</th><th>To</th><th>Status</th><th></th></tr>`;
+    rlist.forEach(x => {
+        const st = x.status ? `<span class="rls ${x.status}">${esc(x.status.toUpperCase())}</span>` +
+                   (x.detail ? `<div class="peer" style="font-size:11px;color:var(--muted)">${esc(x.detail)}</div>` : '') : '';
+        t += `<tr class="sdr${x.on ? ' sel' : ''}" data-id="${x.id}">` +
+             `<td><input type="checkbox" ${x.on ? 'checked' : ''} onclick="rlTick(${x.id}, this.checked)"></td>` +
+             `<td>${esc(x.mcast)}</td><td>${esc(x.srcip)}</td>` +
+             `<td title="${esc(x.src_label || '')}">${esc(x.src_box)} p${esc(x.in_port)}${x.src_idx ? ` <span style="color:var(--muted)">idx ${esc(x.src_idx)}</span>` : ''}</td>` +
+             `<td class="rlto"><select class="rl-db" ${running ? 'disabled' : ''}><option value="">To router…</option>${opts}</select>` +
+             `<input class="rl-dp" placeholder="port" autocomplete="off" value="${esc(x.out_port || '')}" ${running ? 'disabled' : ''}></td>` +
+             `<td>${st}</td><td><button class="link" onclick="rlDel(${x.id})" title="Remove from the list" ${running ? 'disabled' : ''}>×</button></td></tr>`;
+    });
+    $('rl').innerHTML = t;
+    $('rl-wrap').style.display = rlist.length ? 'block' : 'none';
+    $('rl').querySelectorAll('tr[data-id]').forEach(tr => {
+        const x = rlist.find(i => i.id === +tr.dataset.id), sel = tr.querySelector('.rl-db'), inp = tr.querySelector('.rl-dp');
+        sel.value = x.dst_box || '';
+        sel.addEventListener('change', () => { x.dst_box = sel.value; x.out_port = ''; inp.value = ''; rlSave(); portsOf(sel.value); drawList(); });
+        inp.addEventListener('change', () => { x.out_port = parsePort(inp.value) || ''; inp.classList.toggle('bad', !!inp.value && !x.out_port); rlSave(); rlMeta(); });
+        attachPicker(inp, () => sel.value, false);
+    });
+}
+function rlMeta() { drawListMetaOnly(); }
+function drawListMetaOnly() {
+    const on = rlist.filter(x => x.on), noTo = on.filter(x => !x.dst_box || !parsePort(x.out_port)).length;
+    const groups = new Set(on.map(x => `${x.src_box}>${x.dst_box}`)).size;
+    $('rl-meta').innerHTML = `${rlist.length} stream${rlist.length === 1 ? '' : 's'} · <b>${on.length} ticked</b>` +
+        (on.length ? ` · ${groups} From → To router pair${groups === 1 ? '' : 's'}, run one after another` : '') +
+        (noTo ? ` · <span class="d">${noTo} ticked without a To port</span>` : '');
+}
+function rlTick(id, on) { const x = rlist.find(i => i.id === id); x.on = on; rlSave(); drawList(); }
+function rlAll(on) { rlist.forEach(x => x.on = on); rlSave(); drawList(); }
+function rlDel(id) { rlist = rlist.filter(i => i.id !== id); rlSave(); drawList(); }
+function rlClear() {
+    if (running) return;
+    if (rlist.length && !confirm(`Empty the route list (${rlist.length} streams)? Nothing on the routers changes.`)) return;
+    rlist = []; rlSave(); drawList();
+}
+function rlSetTo() {
+    const dbox = $('rl-dbox').value, dport = parsePort($('rl-dport').value);
+    if (!dport) { $('rl-dport').classList.add('bad'); return showBanner('bad', 'Pick the To port.'); }
+    const on = rlist.filter(x => x.on);
+    if (!on.length) return showBanner('bad', 'Tick the streams to set.');
+    on.forEach(x => { x.dst_box = dbox; x.out_port = dport; });
+    rlSave(); drawList();
+    showBanner('plan', `To set to <b>${esc(dbox)} p${dport}</b> for ${on.length} stream${on.length === 1 ? '' : 's'}.`);
+}
+
+async function runList(live, undo) {
+    if (running) return stopRun();
+    const sel = rlist.filter(x => x.on);
+    if (!sel.length) return showBanner('bad', 'Tick at least one stream in the route list.');
+    const missing = sel.filter(x => !x.dst_box || !parsePort(x.out_port));
+    if (missing.length) return showBanner('bad', `${missing.length} ticked stream${missing.length === 1 ? ' has' : 's have'} no To port: ` +
+        missing.slice(0, 5).map(x => esc(x.mcast)).join(', ') + (missing.length > 5 ? ' …' : ''));
+    const items = sel.map(x => ({id: x.id, src_box: x.src_box, in_port: x.src_idx ? '' : x.in_port, src_idx: x.src_idx || '',
+                                 mcast: x.mcast, srcip: x.srcip, dst_box: x.dst_box, out_port: x.out_port}));
+    if (live) {
+        const lines = sel.slice(0, 16).map(x => `  ${x.mcast}  ${short(x.src_box)} p${x.in_port}${x.src_idx ? ' idx ' + x.src_idx : ''}  →  ${short(x.dst_box)} p${x.out_port}`).join('\n') +
+                      (sel.length > 16 ? `\n  … +${sel.length - 16} more` : '');
+        const what = undo ? 'REMOVE these streams: un-route on every hop and delete the mappings\n(an existing idx is kept).'
+                          : 'ROUTE these streams on shared routers. Every write is diffed;\na failure rolls back that stream (or its group with All or nothing).';
+        if (!confirm(`${what}\n\n${lines}`)) return;
+    }
+    const b = {items, live, undo, atomic: $('atomic').checked, vlan: $('vlan').value, bitrate: $('bitrate').value};
+    $('log').innerHTML = '';
+    hideBanner();
+    try { await api('/api/batch', b); } catch (e) { return showBanner('bad', esc(e.message)); }
+    batchMode = true; batchIds = items.map(i => i.id);
+    rlist.forEach(x => { if (batchIds.includes(x.id)) { x.status = 'queued'; x.detail = ''; } });
+    running = true; runLive = live; runUndo = undo; stopping = false; stopped = false; cancelled = false; since = 0;
+    $('run-title').textContent = `Route list · ${items.length} stream${items.length === 1 ? '' : 's'} — ${live ? (undo ? 'removing' : 'routing') : 'dry run'}…`;
+    sync(); drawList();
+    polling = setInterval(poll, 400);
+}
+
+function rlStatus(i, status, detail = '') {
+    const x = rlist.find(r => r.id === batchIds[i]);
+    if (x) { x.status = status; x.detail = detail; }
+}
+
+function listEvent(ev) {
+    switch (ev.kind) {
+        case 'group_start':
+            ev.items.forEach(i => rlStatus(i, 'running', `group ${ev.group + 1} of ${ev.groups}`));
+            $('run-title').textContent = `Route list · group ${ev.group + 1} of ${ev.groups}: ${ev.src_box} → ${ev.dst_box}`;
+            break;
+        case 'group_done':
+            ev.items.forEach((i, j) => rlStatus(i, !ev.flow_ok[j] ? 'failed' : !runLive ? 'dry ok' : runUndo ? 'removed' : 'routed',
+                ev.flow_ok[j] ? '' : 'see the log'));
+            break;
+        case 'cancelled':
+            batchIds.forEach((id, i) => { const x = rlist.find(r => r.id === id); if (!x) return;
+                if (runUndo) { if (x.status !== 'removed') rlStatus(i, 'stopped'); }
+                else if (['routed', 'running', 'failed'].includes(x.status)) rlStatus(i, 'reverted');
+                else if (x.status === 'queued') rlStatus(i, 'not run'); });
+            break;
+        case 'stopped':
+            batchIds.forEach((id, i) => { const x = rlist.find(r => r.id === id); if (x && ['queued', 'running'].includes(x.status)) rlStatus(i, 'stopped'); });
+            break;
+    }
+    drawList();
+}
+
+function finishList(ok) {
+    const sel = rlist.filter(x => batchIds.includes(x.id));
+    const n = s => sel.filter(x => x.status === s).length;
+    const name = `Route list · ${sel.length} stream${sel.length === 1 ? '' : 's'}`;
+    $('logbox').open = !ok;
+    if (stopped) { $('run-title').textContent = `${name} — dry run stopped`; return showBanner('plan', 'Stopped. Nothing was written.'); }
+    if (cancelled) {
+        $('run-title').textContent = `${name} — ${runUndo ? 'remove stopped' : 'cancelled'}`;
+        return showBanner(runUndo ? 'bad' : 'plan', runUndo ? `<b>Remove stopped part-way:</b> ${n('removed')} removed, the rest left as they were.`
+                                                         : `<b>Cancelled.</b> Everything the list had written was reverted (${n('reverted')} stream(s)); see the log.`);
+    }
+    const good = sel.length - n('failed');
+    const verb = !runLive ? 'dry run OK' : runUndo ? 'removed' : 'routed';
+    $('run-title').textContent = `${name} — ${good} of ${sel.length} ${verb}`;
+    showBanner(n('failed') ? 'bad' : runLive ? 'ok' : 'plan', n('failed')
+        ? `<b>${good} of ${sel.length} ${verb}.</b> ${n('failed')} failed (rolled back); the others stay as they are. Status is in the Route list tab.`
+        : !runLive ? `All ${sel.length} would work. Nothing was written; see the log for what would change.`
+                   : `All ${sel.length} ${verb}${runUndo ? '' : ', bitrate checked at every hop'}.`);
+    $('run-title').scrollIntoView({block: 'nearest'});
+}
+
 // ---------------------------------------------------------------- misc
 function logLine(text, cls) {
     const log = $('log'), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
@@ -1113,6 +1323,15 @@ async function resume() {
         const r = await api('/api/run?since=0');
         if (!r.params || !r.running) return;
         const p = r.params;
+        if (p.kind === 'batch') {
+            batchMode = true; batchIds = (p.items || []).map(i => i.id);
+            running = true; runLive = !!p.live; runUndo = !!p.undo;
+            r.events.forEach(applyEvent);
+            since = r.events.length;
+            sync(); drawList(); showTab('list');
+            polling = setInterval(poll, 400);
+            return;
+        }
         $('src-box').value = p.src_box; $('dst-box').value = p.dst_box;
         $('in-port').value = p.in_port ?? ''; $('out-port').value = p.out_port ?? '';
         setRows((p.flows || []).map(f => ({mcast: f.mcast, srcip: f.srcip || '', src_idx: f.src_idx,
@@ -1142,6 +1361,11 @@ async function init() {
     $('sd-dbox').addEventListener('change', () => { $('sd-dport').value = ''; portsOf($('sd-dbox').value); });
     attachPicker($('sd-port'), () => $('sd-box').value, false);
     attachPicker($('sd-dport'), () => $('sd-dbox').value, false);
+    $('rl-dbox').innerHTML = opts;
+    $('rl-dbox').addEventListener('change', () => { $('rl-dport').value = ''; portsOf($('rl-dbox').value); });
+    $('rl-dport').addEventListener('input', () => $('rl-dport').classList.remove('bad'));
+    attachPicker($('rl-dport'), () => $('rl-dbox').value, false);
+    rlLoad(); drawList();
     $('pv-q').addEventListener('input', drawPortList);
     $('pv-seg').querySelectorAll('button').forEach(b => b.onclick = () => {
         pvFilter = b.dataset.f;

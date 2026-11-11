@@ -784,7 +784,7 @@ def route_one(topo, mcast, srcip, src_ip_box, in_port, dst_ip, vlan,
 
 def route_sets(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                stream_kbps, log, out_port=None, event=None, atomic=True, on_copy="abort",
-               cancel=None):
+               cancel=None, keep=None):
     """Flows that leave by different ports of the last box, one to one.
 
     A flow's own "out_port" overrides out_port.  A hop routes one egress port at
@@ -796,12 +796,14 @@ def route_sets(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     `cancel()` (see route_group) reverts the whole run: the set in progress rolls
     itself back, then every set that already finished is reverted too, and no
     further set starts.  A Remove run has nothing to revert -- it just stops.
+    `keep`, if given, is shared across calls (a batch of several From / To
+    pairs): a cancel then also reverts the earlier calls' writes.
     """
     emit = event or (lambda kind, **data: None)
     sets = {}
     for k, f in enumerate(flows):
         sets.setdefault(f.get("out_port", out_port), []).append(k)
-    done = []                                   # journals of finished sets
+    done = keep if keep is not None else []     # journals of finished sets
 
     def revert_finished():
         if not (cancel and cancel()):

@@ -80,7 +80,13 @@ or by All / Up / Down. **From** / **To** on a row puts that box and port on the 
   32 ports), done once per box in the background and kept; the list fills them in
   a few seconds later.
 - **Sources** on a row opens that port in the Source discovery tab.
-- **Speed ▾** opens that port's speed options.
+- **Speed ▾** opens that port's speed options. The page asks first; the server
+  refuses while a run is going and logs each change to `runs/*_portspeed_*.jsonl`.
+- **g3:** varid 307 (json, `{"state": {"value": v}}`), options read from the port.
+  A change to or from **Auto** is written, but only after a confirm warning that it
+  takes effect after a card reboot (catalog). The reboot is left to the user.
+- **Labels:** click a label to rename the port (g3 varid 303, exe 344, at most 64
+  characters). Each rename is logged to `runs/*_portlabel_*.jsonl`.
 
 **Source discovery tab (2026-11-10):** pick a router and an ingress port to list
 every stream the box sees arriving there (`/api/discovery`, read-only): multicast,
@@ -97,13 +103,32 @@ source IP, VLAN, mapped index, and the mapping's bandwidth (64) when it has one.
   own port's VLAN, and they differ along a path (239.168.253.1: VLAN 1 on 154.39,
   0 on 168.41, 1 on 192.179).
 - **Not listed does not mean absent.** A stream can arrive without appearing in
-  discovery (239.123.10.8, 2026-09-24). The page asks first; the server refuses while a run is
-  going and logs each change to `runs/*_portspeed_*.jsonl`.
-- **g3:** varid 307 (json, `{"state": {"value": v}}`), options read from the port.
-  A change to or from **Auto** is written, but only after a confirm warning that it
-  takes effect after a card reboot (catalog). The reboot is left to the user.
-- **Labels:** click a label to rename the port (g3 varid 303, exe 344, at most 64
-  characters). Each rename is logged to `runs/*_portlabel_*.jsonl`.
+  discovery (239.123.10.8, 2026-09-24).
+- **+ Add to list** puts the ticked streams in the Route list (below), with the
+  Send-to destination if one is set.
+
+**Route list tab (2026-11-11):** collect streams from any router and port, give each
+its own To (any router, any port, the same router included), and run them as one job.
+- **Adding:** in Source discovery, tick streams and press **+ Add to list**, then repeat
+  on other ports or routers. Duplicates are skipped. The list is kept in this browser
+  (localStorage `mcroute-list`).
+- **To:** set per row (router + port, with the port search), or **To for ticked** to
+  set many at once. Only ticked rows run.
+- **Run:** **Dry run list**, **Route list**, **Remove list** (`POST /api/batch`).
+  - Items are grouped by (From router, To router). Each group is a normal
+    `route_sets` run, so out ports may differ within a group. Groups run one after
+    another as one job, and the page shows each group's path as it runs.
+  - Every group is validated before anything starts. The usual multi-stream rule
+    applies: one multicast cannot enter on two ports within one From → To pair.
+  - Best effort across groups; **All or nothing** (from the route form) applies
+    within a group's out-port set. VLAN and expected rate also come from the form.
+  - Mapped streams are sent as `idx N` (Remove keeps that mapping).
+  - Each row shows its status: QUEUED, RUNNING, ROUTED / DRY OK / REMOVED, FAILED,
+    REVERTED, STOPPED.
+- **Cancel + revert:** covers the whole list. The groups share one journal list
+  (`route_sets(keep=)`), so a cancel in group N also reverts groups 1..N-1. Checked
+  on FAKE boxes: 2 groups, cancel in group 2 while it was asking about a copy,
+  9 writes reverted, all boxes back to the start. **Not yet run on hardware.**
 - **Speed of the port lists (2026-11-09):** the 303 / 344 labels read 32–260 ports in
   ~0.1 s, against 1–6 s for the crosspoint table. The server keeps each box logged
   in and reads its port numbers once. The page prefetches the From / To boxes, so

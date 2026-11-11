@@ -127,6 +127,117 @@ def _worker(p):
     _add("done", ok=ok)
 
 
+def _batch_worker(P):
+    """A route list: groups of streams, each with its own From / To pair, run one
+    after the other as one job.  Best effort across groups (within a group the
+    usual rules hold).  Cancel + revert reverts every group, finished or not:
+    their journals are shared through `keep`."""
+    def log(line):
+        _check_stop()
+        _add("log", line=line)
+
+    def event(kind, **data):
+        _check_stop()
+        _add(kind, **data)
+
+    keep, items = [], P["items"]
+    item_ok = [False] * len(items)
+    cancel = lambda: bool(JOB.get("cancel"))
+    try:
+        for g, grp in enumerate(P["groups"]):
+            if cancel():
+                break
+            p = grp["params"]
+            _add("log", line="")
+            _add("log", line="#" * 72)
+            _add("log", line="GROUP %d of %d: %s -> %s, %d stream(s)" % (
+                g + 1, len(P["groups"]), p["src_box"], p["dst_box"], len(p["flows"])))
+            _add("group_start", group=g, groups=len(P["groups"]), items=grp["items"],
+                 src_box=p["src_box"], dst_box=p["dst_box"])
+            try:
+                _, _, flow_ok = mcroute.route_sets(
+                    Topology(), p["flows"], p["src_box"], p["in_port"], p["dst_box"],
+                    P["vlan"], P["live"], P["undo"], P["bitrate"], log=log,
+                    out_port=None, event=event, atomic=P["atomic"], on_copy=_ask,
+                    cancel=cancel, keep=keep)
+            except StopRun:
+                raise
+            except Exception as exc:               # topology / login: this group only
+                _add("log", line="ERROR (group %d): %s" % (g + 1, exc))
+                _add("hop_fail", hop=None, ip=None, error=str(exc))
+                flow_ok = [False] * len(grp["items"])
+            for j, i in enumerate(grp["items"]):
+                item_ok[i] = flow_ok[j]
+            _add("group_done", group=g, items=grp["items"], flow_ok=flow_ok)
+        if cancel():
+            n = sum(j.count() for j in keep)
+            if n:                                  # cancelled between two groups
+                _add("log", line="")
+                _add("log", line="CANCELLED by user -- reverting %d write(s) of the groups already routed" % n)
+                for j in reversed(keep):
+                    j.rollback(log)
+            item_ok = [False] * len(items)
+            _add("log", line="")
+            _add("log", line="CANCELLED by user" + (
+                " -- the Remove stopped part-way; what it had removed stays removed"
+                if P["undo"] else " -- everything this run wrote was reverted (see above)"))
+            _add("cancelled", undo=P["undo"])
+        _add("batch_done", item_ok=item_ok)
+        ok = all(item_ok)
+    except StopRun:
+        _add("log", line="STOPPED by user (dry run, nothing was written)")
+        _add("stopped")
+        ok = False
+    except Exception as exc:
+        _add("log", line="ERROR: %s" % exc)
+        _add("log", line=traceback.format_exc())
+        ok = False
+    with _lock:
+        JOB["ok"] = ok
+        JOB["running"] = False
+    _add("done", ok=ok)
+
+
+def _batch_params(body):
+    """Route list -> groups by (From box, To box), each validated like a normal
+    multi-stream run before anything starts."""
+    items = body.get("items") or []
+    if not items:
+        raise ValueError("the route list is empty")
+    if len(items) > MAX_FLOWS:
+        raise ValueError("at most %d streams per run" % MAX_FLOWS)
+    common = dict(atomic=body.get("atomic", False) is True,
+                  vlan=_int_or_none(body.get("vlan"), "VLAN"),
+                  bitrate=_int_or_none(body.get("bitrate"), "expected bitrate") or 0,
+                  live=bool(body.get("live")), undo=bool(body.get("undo")))
+    t = Topology()
+    by = {}
+    for i, it in enumerate(items):
+        src, dst = (it.get("src_box") or "").strip(), (it.get("dst_box") or "").strip()
+        name = "%s (item %d)" % (it.get("mcast") or "?", i + 1)
+        for box in (src, dst):
+            if box not in t.boxes:
+                raise ValueError("%s: %s is not in boxes.csv" % (name, box or "no router"))
+        if _int_or_none(it.get("out_port"), "%s To port" % name) is None:
+            raise ValueError("%s: pick its To port" % name)
+        if it.get("in_port") in (None, "") and it.get("src_idx") in (None, ""):
+            raise ValueError("%s: needs its From port or an index" % name)
+        by.setdefault((src, dst), []).append(i)
+    groups = []
+    for (src, dst), ii in by.items():
+        try:
+            p = _params(dict(kind="multi", src_box=src, dst_box=dst, flows=[
+                dict(mcast=items[i].get("mcast"), srcip=items[i].get("srcip"),
+                     in_port=items[i].get("in_port"), src_idx=items[i].get("src_idx"),
+                     out_port=items[i].get("out_port")) for i in ii], **common))
+        except ValueError as exc:
+            raise ValueError("%s -> %s: %s" % (src, dst, exc))
+        groups.append(dict(items=ii, params=p))
+    flows = [dict(mcast=it.get("mcast")) for it in items]
+    return dict(kind="batch", groups=groups, items=items, flows=flows,
+                mcast=items[0].get("mcast"), **common)
+
+
 # ------------------------------------------------------------------ helpers
 def _int_or_none(v, name):
     if v in (None, ""):
@@ -528,6 +639,34 @@ def stop():
         if JOB.get("answered"):             # waiting on a question: let it go
             JOB["answered"].set()
     return jsonify(success=True)
+
+
+@app.route("/api/batch", methods=["POST"])
+def batch():
+    """Run a route list: POST {items: [{src_box, in_port | src_idx, mcast, srcip,
+    dst_box, out_port}], live, undo, atomic, vlan, bitrate}."""
+    try:
+        P = _batch_params(request.json or {})
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    with _lock:
+        if JOB["running"]:
+            return jsonify(success=False, error="a run is already in progress"), 409
+        os.makedirs(RUNS_DIR, exist_ok=True)
+        kind = ("undo" if P["undo"] else "route") + ("_live" if P["live"] else "_dry")
+        logfile = os.path.join(RUNS_DIR, "%s_list_%d-streams_%s.jsonl" % (
+            time.strftime("%Y%m%d_%H%M%S"), len(P["items"]), kind))
+        JOB.update(id=JOB["id"] + 1, running=True, ok=None, events=[], params=P,
+                   logfile=logfile, stop=False, cancel=False)
+        job_id = JOB["id"]
+    try:
+        _add("params", params=P)
+        threading.Thread(target=_batch_worker, args=(P,), daemon=True).start()
+    except Exception:
+        with _lock:
+            JOB["running"] = False
+        raise
+    return jsonify(success=True, id=job_id, groups=len(P["groups"]))
 
 
 @app.route("/api/cancel", methods=["POST"])
