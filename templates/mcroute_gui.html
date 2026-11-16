@@ -210,7 +210,7 @@
     .pv tr.sdr.sel td { background: rgba(47, 140, 255, .12); }
     .pv input[type=checkbox] { width: auto; margin: 0; }
     .pv td.rlto { white-space: nowrap; }
-    .pv td.rlto select { width: auto; max-width: 150px; padding: 3px 5px; font-size: 12px; }
+    .pv td.rlto select { width: auto; max-width: 260px; padding: 3px 5px; font-size: 12px; }
     .pv td.rlto input { width: 64px; padding: 3px 6px; font-size: 12px; margin-left: 4px; }
     .rls { font-size: 11px; font-weight: 600; color: var(--muted); }
     .rls.running { color: var(--accent); } .rls.routed, .rls.removed { color: var(--ok); }
@@ -355,12 +355,6 @@
                 <h3 class="sec">Route list</h3>
                 <div class="pv-meta" id="rl-meta"></div>
                 <div class="pv-wrap" id="rl-wrap" style="display:none"><table class="pv" id="rl"></table></div>
-                <div class="sd-dest">
-                    <span>To for ticked</span>
-                    <select id="rl-dbox"></select>
-                    <input id="rl-dport" placeholder="port" autocomplete="off">
-                    <button onclick="rlSetTo()" title="Set this To on every ticked stream">Apply</button>
-                </div>
                 <div class="sd-dest">
                     <button id="rl-dry" onclick="runList(false, false)" title="Read every box on every path; writes nothing">Dry run list</button>
                     <button id="rl-go" class="go" onclick="runList(true, false)" title="Route the ticked streams (asks first)">Route list</button>
@@ -1304,16 +1298,6 @@ function rlClear() {
     if (rlist.length && !confirm(`Empty the route list (${rlist.length} streams)? Nothing on the routers changes.`)) return;
     rlist = []; rlSave(); drawList();
 }
-function rlSetTo() {
-    const dbox = $('rl-dbox').value, dport = parsePort($('rl-dport').value);
-    if (!dport) { $('rl-dport').classList.add('bad'); return showBanner('bad', 'Pick the To port.'); }
-    const on = rlist.filter(x => x.on);
-    if (!on.length) return showBanner('bad', 'Tick the streams to set.');
-    on.forEach(x => { x.dst_box = dbox; x.out_port = dport; });
-    rlSave(); drawList();
-    showBanner('plan', `To set to <b>${esc(dbox)} p${dport}</b> for ${on.length} stream${on.length === 1 ? '' : 's'}.`);
-}
-
 async function runList(live, undo) {
     if (running) return stopRun();
     const sel = rlist.filter(x => x.on);
@@ -1448,10 +1432,6 @@ async function init() {
     $('sd-dbox').addEventListener('change', () => { $('sd-dport').value = ''; portsOf($('sd-dbox').value); });
     attachPicker($('sd-port'), () => $('sd-box').value, false);
     attachPicker($('sd-dport'), () => $('sd-dbox').value, false);
-    $('rl-dbox').innerHTML = opts;
-    $('rl-dbox').addEventListener('change', () => { $('rl-dport').value = ''; portsOf($('rl-dbox').value); });
-    $('rl-dport').addEventListener('input', () => $('rl-dport').classList.remove('bad'));
-    attachPicker($('rl-dport'), () => $('rl-dbox').value, false);
     rlLoad(); drawList();
     $('pv-q').addEventListener('input', drawPortList);
     $('pv-seg').querySelectorAll('button').forEach(b => b.onclick = () => {

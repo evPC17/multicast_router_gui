@@ -117,8 +117,7 @@ its own To (any router, any port, the same router included), and run them as one
 - **Adding:** in Source discovery, tick streams and press **+ Add to list**, then repeat
   on other ports or routers. Duplicates are skipped. The list is kept in this browser
   (localStorage `mcroute-list`).
-- **To:** set per row (router + port, with the port search), or **To for ticked** to
-  set many at once. Only ticked rows run.
+- **To:** set on each row (router + port, with the port search). Only ticked rows run.
 - **Run:** **Dry run list**, **Route list**, **Remove list** (`POST /api/batch`).
   - Items are grouped by (From router, To router). Each group is a normal
     `route_sets` run, so out ports may differ within a group. Groups run one after
