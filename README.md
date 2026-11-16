@@ -43,6 +43,11 @@ python mcroute.py --flows source.csv ...       # label,mcast[,srcip[,in_port[,ou
 python mcroute_gui.py          # then open http://127.0.0.1:5050
 ```
 
+**Side menu (2026-11-16):** laid out like the IPX's own web UI -- a left menu opens one
+page at a time: **Route** (the form + Path), **Find a port**, **Source discovery**,
+**Route list** (its run progress shows under the list). The page is in the URL
+(`#route`, `#find`, `#disc`, `#list`); the menu box below shows what the Route form holds.
+
 **Page layout (2026-11-09):** one form for one stream or many.
 - **Route line:** **From** box + port → **To** box + port.
 - **Stream table:** Multicast | Source | In | Out.
@@ -79,7 +84,7 @@ or by All / Up / Down. **From** / **To** on a row puts that box and port on the 
   differs (Auto, or a down port). g3 settings come from a slow json read (~10 s for
   32 ports), done once per box in the background and kept; the list fills them in
   a few seconds later.
-- **Sources** on a row opens that port in the Source discovery tab.
+- **Sources** on a row opens that port on the Source discovery page.
 - **Speed ▾** opens that port's speed options. The page asks first; the server
   refuses while a run is going and logs each change to `runs/*_portspeed_*.jsonl`.
 - **g3:** varid 307 (json, `{"state": {"value": v}}`), options read from the port.
@@ -88,7 +93,7 @@ or by All / Up / Down. **From** / **To** on a row puts that box and port on the 
 - **Labels:** click a label to rename the port (g3 varid 303, exe 344, at most 64
   characters). Each rename is logged to `runs/*_portlabel_*.jsonl`.
 
-**Source discovery tab (2026-11-10):** pick a router and an ingress port to list
+**Source discovery page (2026-11-10):** pick a router and an ingress port to list
 every stream the box sees arriving there (`/api/discovery`, read-only): multicast,
 source IP, VLAN, mapped index, and the mapping's bandwidth (64) when it has one.
 - **Duplicates:** the g3 table lists some streams twice (168.41 p3: 6 rows, 3 streams);
@@ -107,7 +112,7 @@ source IP, VLAN, mapped index, and the mapping's bandwidth (64) when it has one.
 - **+ Add to list** puts the ticked streams in the Route list (below), with the
   Send-to destination if one is set.
 
-**Route list tab (2026-11-11):** collect streams from any router and port, give each
+**Route list page (2026-11-11):** collect streams from any router and port, give each
 its own To (any router, any port, the same router included), and run them as one job.
 - **Adding:** in Source discovery, tick streams and press **+ Add to list**, then repeat
   on other ports or routers. Duplicates are skipped. The list is kept in this browser
