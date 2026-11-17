@@ -210,6 +210,7 @@
     .pv tr.sdr.sel td { background: rgba(47, 140, 255, .12); }
     .pv input[type=checkbox] { width: auto; margin: 0; }
     .pv td.rlto { white-space: nowrap; }
+    .pv th button.link { padding: 0 4px; margin-left: 6px; font-size: 11.5px; color: var(--accent); border: 1px solid var(--line); border-radius: 4px; }
     .pv td.rlto select { width: auto; max-width: 260px; padding: 3px 5px; font-size: 12px; }
     .pv td.rlto input { width: 64px; padding: 3px 6px; font-size: 12px; margin-left: 4px; }
     .rls { font-size: 11px; font-weight: 600; color: var(--muted); }
@@ -1260,7 +1261,7 @@ function drawList() {
     const opts = topo.boxes.map(b => `<option value="${b.ip}">${b.ip} · ${esc(b.model || b.kind)}</option>`).join('');
     const allOn = rlist.length && rlist.every(x => x.on);
     let t = `<tr><th><input type="checkbox" ${allOn ? 'checked' : ''} onclick="rlAll(this.checked)" title="Tick every stream"></th>` +
-            `<th>Multicast</th><th>Source IP</th><th>From</th><th>To</th><th>Status</th><th></th></tr>`;
+            `<th>Multicast</th><th>Source IP</th><th>From</th><th>To <button class="link" onclick="rlSame()" ${running || rlist.length < 2 ? 'disabled' : ''} title="Copy the first row's To (router + port) to every row">Same</button></th><th>Status</th><th></th></tr>`;
     rlist.forEach(x => {
         const st = x.status ? `<span class="rls ${x.status}">${esc(x.status.toUpperCase())}</span>` +
                    (x.detail ? `<div class="peer" style="font-size:11px;color:var(--muted)">${esc(x.detail)}</div>` : '') : '';
@@ -1289,6 +1290,14 @@ function drawListMetaOnly() {
     $('rl-meta').innerHTML = `${rlist.length} stream${rlist.length === 1 ? '' : 's'} · <b>${on.length} ticked</b>` +
         (on.length ? ` · ${groups} From → To router pair${groups === 1 ? '' : 's'}, run one after another` : '') +
         (noTo ? ` · <span class="d">${noTo} ticked without a To port</span>` : '');
+}
+function rlSame() {
+    if (running || rlist.length < 2) return;
+    const f = rlist[0];
+    if (!f.dst_box) return showBanner('bad', 'Set the To on the first row first.');
+    rlist.forEach(x => { x.dst_box = f.dst_box; x.out_port = f.out_port || ''; });
+    rlSave(); drawList();
+    showBanner('plan', `To set to <b>${esc(f.dst_box)}${f.out_port ? ' p' + esc(f.out_port) : ''}</b> on all ${rlist.length} rows (from row 1).`);
 }
 function rlTick(id, on) { const x = rlist.find(i => i.id === id); x.on = on; rlSave(); drawList(); }
 function rlAll(on) { rlist.forEach(x => x.on = on); rlSave(); drawList(); }
