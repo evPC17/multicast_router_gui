@@ -529,6 +529,68 @@ def discovery():
         return jsonify(success=False, error=str(exc))
 
 
+def _find_sources(ip, q, peers):
+    """Every source mapping on one box whose multicast matches q (a full address
+    = exact, else a substring such as "239.16.242."), with its source IP, ingress
+    port, VLAN, detected bandwidth and every port it is routed out of.  Read-only:
+    the slot table (fresh, 8-32 batched GETs), one batched read of the matches and
+    one crosspoint read (the whole box on both families)."""
+    try:
+        def read(b, ports):
+            b._slots = None                  # pooled box: never search a stale table
+            full = q.count(".") == 3
+            hits = sorted(i for i, m in b.slot_table().items()
+                          if m and (m == q if full else q in m))[:MAX_SRC_HITS]
+            v, rows = b.v, []
+            if hits:
+                keys = lambda i: [("%s.%d@s" % (v["srcip"], i - 1), "string"),
+                                  ("%s.%d@i" % (v["ingress"], i - 1), "integer"),
+                                  ("%s.%d@i" % (v["vlan"], i - 1), "integer"),
+                                  ("%s.%d@i" % (v["bw"], i - 1), "integer")]
+                r = b.get([k for i in hits for k in keys(i)])
+                state = b.crosspoints(1).get("state", {})
+                out = {}
+                for port, idxs in state.items():
+                    for i in idxs:
+                        out.setdefault(str(i), []).append(int(port))
+                for i in hits:
+                    k = keys(i)
+                    rows.append(dict(idx=i, mcast=b._slots[i], srcip=r.get(k[0][0]),
+                                     ingress=r.get(k[1][0]), vlan=r.get(k[2][0]),
+                                     bw_kbps=r.get(k[3][0]) or 0,
+                                     routed=sorted(out.get(str(i), []))))
+            used = sorted({x["ingress"] for x in rows if x["ingress"]} |
+                          {p for x in rows for p in x["routed"]})
+            labels = b.port_labels(used) if used else {}
+            return b.model, rows, {p: dict(label=labels.get(p, ""), peer=peers.get(p, "")) for p in used}
+        model, rows, pinfo = _with_box(ip, read)
+        return dict(ip=ip, model=model, error=None, sources=rows,
+                    ports={str(p): x for p, x in pinfo.items()}, truncated=len(rows) >= MAX_SRC_HITS)
+    except Exception as exc:
+        return dict(ip=ip, model="", error=str(exc), sources=[], ports={}, truncated=False)
+
+
+MAX_SRC_HITS = 400
+
+
+@app.route("/api/sources")
+def sources():
+    """?box=<ip>|*&q=<multicast or part of one>: matching source mappings and where
+    each is routed, on one box or every box in parallel.  Read-only."""
+    t = Topology()
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 3 or not all(c.isdigit() or c == "." for c in q):
+        return jsonify(success=False, error="type a multicast address, or at least 3 characters of one (e.g. 239.16.242.)")
+    box = (request.args.get("box") or "").strip()
+    if box and box != "*" and box not in t.boxes:
+        return jsonify(success=False, error="%s is not in boxes.csv" % box)
+    ips = [box] if box and box != "*" else sorted(t.boxes)
+    peers = _peers()
+    with ThreadPoolExecutor(max_workers=len(ips)) as ex:
+        res = list(ex.map(lambda ip: _find_sources(ip, q, peers.get(ip, {})), ips))
+    return jsonify(success=True, q=q, t=time.time(), boxes=res)
+
+
 def _audit(kind, ip, port, rec):
     """Every change made from the ports panel is kept in runs/."""
     os.makedirs(RUNS_DIR, exist_ok=True)

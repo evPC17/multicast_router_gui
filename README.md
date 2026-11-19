@@ -112,6 +112,14 @@ source IP, VLAN, mapped index, and the mapping's bandwidth (64) when it has one.
 - **+ Add to list** puts the ticked streams in the Route list (below), with the
   Send-to destination if one is set.
 
+**Find a source page (2026-11-19):** type a multicast (or part of one, e.g.
+`239.16.242.`) and pick a router or **All routers**: every source mapping that
+matches -- idx, source IP, the port it comes in on (with its label), VLAN, detected
+bandwidth and every port it is routed out of (`GET /api/sources`, read-only; the
+slot table is read fresh, ~5-7 s per router, all routers in parallel). Only
+mapped sources are listed; **Port sources** opens that ingress port in Source
+discovery, **+ List** adds the mapping to the Route list.
+
 **Route list page (2026-11-11):** collect streams from any router and port, give each
 its own To (any router, any port, the same router included), and run them as one job.
 - **Adding:** in Source discovery, tick streams and press **+ Add to list**, then repeat

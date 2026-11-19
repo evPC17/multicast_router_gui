@@ -240,6 +240,7 @@
         <a data-p="route" onclick="showTab('route')">Route</a>
         <a data-p="find" onclick="showTab('find')">Find a port</a>
         <a data-p="disc" onclick="showTab('disc')">Source discovery</a>
+        <a data-p="src" onclick="showTab('src')">Find a source</a>
         <a data-p="list" onclick="showTab('list')">Route list <span class="n" id="rl-n"></span></a>
     </nav>
     <div class="sum" id="side-sum"></div>
@@ -348,6 +349,21 @@
                     <button onclick="useDisc(true)" title="Fill the route form and start a dry run (writes nothing)">Load + dry run</button>
                     <button onclick="addDiscToList()" title="Collect the ticked streams in the Route list (To is optional here), then add more from other ports / routers">+ Add to list</button>
                 </div>
+        </div>
+</div>
+
+<div class="page" id="t-src">
+        <div class="card">
+            <h3 class="sec">Sources by multicast</h3>
+            <div class="pv-head">
+                <select id="fs-box"><option value="*">All routers</option></select>
+                <input id="fs-q" placeholder="multicast, or part of one: 239.16.242.2 / 239.16.242." autocomplete="off"
+                       onkeydown="if(event.key==='Enter')findSrc()">
+                <button onclick="findSrc()">Search</button>
+                <span></span>
+            </div>
+            <div class="pv-meta" id="fs-meta">Every source mapping (idx) whose multicast matches, with its source IP, the port it comes in on, and every port it is routed out of. Read-only. Streams that are only discovered, not mapped, are not listed: see Source discovery.</div>
+            <div class="pv-wrap" id="fs-wrap" style="display:none"><table class="pv" id="fs"></table></div>
         </div>
 </div>
 
@@ -1103,7 +1119,7 @@ const sdKey = r => `${r.mcast}|${r.srcip}|${r.vlan}`;
 // Side menu, one page at a time (like the IPX's own web UI).  The Path card
 // (progress, questions, log) lives on Route and is moved under the list on
 // Route list, so a list run shows its progress where it was started.
-const PAGES = {route: 'Route', find: 'Find a port', disc: 'Source discovery', list: 'Route list'};
+const PAGES = {route: 'Route', find: 'Find a port', disc: 'Source discovery', src: 'Find a source', list: 'Route list'};
 let page = 'route';
 function showTab(t) {
     if (!PAGES[t]) t = 'route';
@@ -1227,6 +1243,59 @@ function rlSave() {
 function rlLoad() {
     try { rlist = JSON.parse(localStorage.getItem(LIST_KEY) || '[]'); } catch (e) { rlist = []; }
     rlSeq = rlist.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
+}
+
+// ---------------------------------------------------------------- find a source
+// Multicast -> every mapping of it on one router (or all): idx, source, ingress
+// port, VLAN, bandwidth and the ports it is routed out of.  Read-only.
+let fs = null;
+async function findSrc() {
+    const q = $('fs-q').value.trim(), box = $('fs-box').value;
+    if (!q) return $('fs-q').focus();
+    $('fs-meta').textContent = `Reading the source tables of ${box === '*' ? 'every router' : box}…`;
+    $('fs-wrap').style.display = 'none';
+    try {
+        const r = await api(`/api/sources?box=${encodeURIComponent(box)}&q=${encodeURIComponent(q)}`);
+        if ($('fs-q').value.trim() !== q || $('fs-box').value !== box) return;
+        fs = r; drawSrc();
+    } catch (e) { fs = null; $('fs-meta').innerHTML = `<span class="d">${esc(e.message)}</span>`; }
+}
+function fsPort(b, p) {
+    const x = b.ports[String(p)] || {};
+    const tip = [x.label, x.peer && '→ ' + x.peer].filter(Boolean).join('  ');
+    return `<span title="${esc(tip)}">p${p}</span>${x.label ? ` <span style="color:var(--muted)">${esc(x.label)}</span>` : ''}`;
+}
+function drawSrc() {
+    if (!fs) return;
+    const rows = [], bad = fs.boxes.filter(b => b.error);
+    fs.boxes.forEach(b => b.sources.forEach(s => rows.push({b, s})));
+    const boxes = new Set(rows.map(r => r.b.ip)).size, routed = rows.filter(r => r.s.routed.length).length;
+    $('fs-meta').innerHTML = `<b>${rows.length}</b> mapping${rows.length === 1 ? '' : 's'} of ${esc(fs.q)} on ${boxes} router${boxes === 1 ? '' : 's'}` +
+        ` · ${routed} routed somewhere · read ${new Date(fs.t * 1000).toLocaleTimeString()}` +
+        (fs.boxes.some(b => b.truncated) ? ' · <span class="d">first 400 per router only, narrow the search</span>' : '') +
+        (bad.length ? ` · <span class="d">no answer: ${bad.map(b => `${esc(b.ip)} (${esc(b.error)})`).join(', ')}</span>` : '');
+    let t = `<tr><th>Router</th><th>Idx</th><th>Multicast</th><th>Source IP</th><th>In port</th><th>VLAN</th>` +
+            `<th style="text-align:right" title="Detected bandwidth; 0 can also mean monitoring is off on that mapping">BW</th><th>Routed out</th><th></th></tr>`;
+    rows.forEach(({b, s}) => {
+        t += `<tr><td class="box" title="${esc(b.model)}">${esc(b.ip)}</td><td>${s.idx}</td><td>${esc(s.mcast)}</td><td>${esc(s.srcip || '')}</td>` +
+             `<td>${s.ingress ? fsPort(b, s.ingress) : '—'}</td><td>${s.vlan ?? ''}</td><td class="num">${fmtLoad(s.bw_kbps)}</td>` +
+             `<td>${s.routed.length ? s.routed.map(p => fsPort(b, p)).join('<br>') : '<span style="color:var(--muted)">not routed</span>'}</td>` +
+             `<td class="use">${s.ingress ? `<button onclick="openDisc('${b.ip}',${s.ingress})" title="All streams arriving on this port">Port sources</button> ` : ''}` +
+             `<button onclick="fsToList('${b.ip}',${s.idx})" title="Add to the Route list (From = this mapping); set its To there">+ List</button></td></tr>`;
+    });
+    if (!rows.length) t += `<tr><td colspan="9" style="color:var(--muted)">No mapping matches.</td></tr>`;
+    $('fs').innerHTML = t;
+    $('fs-wrap').style.display = 'block';
+}
+function fsToList(ip, idx) {
+    const b = fs.boxes.find(x => x.ip === ip), s = b.sources.find(x => x.idx === idx);
+    const it = {src_box: ip, in_port: String(s.ingress || ''), src_idx: String(idx), mcast: s.mcast, srcip: s.srcip || '',
+                vlan: s.vlan, src_label: (b.ports[String(s.ingress)] || {}).label || '', dst_box: '', out_port: '', on: true};
+    if (rlist.some(x => x.src_box === ip && x.src_idx === it.src_idx && !x.dst_box))
+        return showBanner('plan', `idx ${idx} on ${esc(ip)} is already in the route list.`);
+    rlist.push({id: rlSeq++, ...it});
+    rlSave(); drawList();
+    showBanner('plan', `Added ${esc(s.mcast)} (idx ${idx} on <b>${esc(ip)}</b>) to the route list (${rlist.length} in it). Set its To on the Route list page.`);
 }
 
 function addDiscToList() {
@@ -1433,6 +1502,7 @@ async function init() {
     $('pv-box').innerHTML = '<option value="">Pick a router…</option><option value="*">All routers</option>' + opts;
     $('pv-box').addEventListener('change', () => loadPortList());
     $('sd-box').innerHTML = '<option value="">Pick a router…</option>' + opts;
+    $('fs-box').innerHTML = '<option value="*">All routers</option>' + opts;
     $('sd-dbox').innerHTML = opts;
     $('sd-box').addEventListener('change', () => { $('sd-port').value = ''; sd = null; loadDisc(); portsOf($('sd-box').value); });
     $('sd-port').addEventListener('change', loadDisc);
