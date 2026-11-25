@@ -32,3 +32,4 @@ ip,kind,model,ports,scratch
 172.16.136.7,ipx,3080IPX-32-G3,32,
 172.16.151.150,natx,NATX-32-100G,256,
 172.16.154.39,natx,NATX-32-100G,256,
+172.16.136.150,natx,NATX-64-100G,260,
