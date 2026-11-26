@@ -538,7 +538,7 @@ def _find_sources(ip, q, peers):
     try:
         def read(b, ports):
             b._slots = None                  # pooled box: never search a stale table
-            full = q.count(".") == 3
+            full = q.count(".") == 3 and all(q.split("."))   # "239.16.242." is a prefix
             hits = sorted(i for i, m in b.slot_table().items()
                           if m and (m == q if full else q in m))[:MAX_SRC_HITS]
             v, rows = b.v, []
@@ -591,11 +591,66 @@ def sources():
     return jsonify(success=True, q=q, t=time.time(), boxes=res)
 
 
-def _audit(kind, ip, port, rec):
+@app.route("/api/source/remove", methods=["POST"])
+def source_remove():
+    """POST {box, idx, mcast, live_ok}: delete one source mapping.  Shared
+    equipment, so: refused while a route run is going; the slot must still hold
+    the multicast the page showed (a stale table never deletes the wrong entry);
+    a stream with detected bandwidth needs live_ok (the page makes the user type
+    it); every port it is routed out of is un-routed first, one diffed write per
+    port, then the slot is cleared and read back.  Everything needed to recreate
+    the mapping by hand goes to runs/ -- also when it fails halfway."""
+    body = request.json or {}
+    rec = {}
+    try:
+        ip, idx = _box_arg(body.get("box")), int(body.get("idx"))
+        want = (body.get("mcast") or "").strip()
+        with _lock:
+            if JOB["running"]:
+                return jsonify(success=False, error="a route run is in progress"), 409
+
+        def remove(b, _):
+            v, i = b.v, idx - 1
+            b._slots = None
+            k = {"mcast": "%s.%d@s" % (v["mcast"], i), "srcip": "%s.%d@s" % (v["srcip"], i),
+                 "ingress": "%s.%d@i" % (v["ingress"], i), "vlan": "%s.%d@i" % (v["vlan"], i),
+                 "bw": "%s.%d@i" % (v["bw"], i)}
+            r = b.get([(x, "string" if x.endswith("@s") else "integer") for x in k.values()])
+            cur = {n: r.get(x) for n, x in k.items()}
+            if not cur["mcast"]:
+                raise ValueError("idx %d on %s is already empty" % (idx, ip))
+            if cur["mcast"] != want:
+                raise ValueError("idx %d on %s now holds %s, not %s -- search again"
+                                 % (idx, ip, cur["mcast"], want))
+            state = b.crosspoints(1).get("state", {})
+            routed = sorted(int(p) for p, xs in state.items() if str(idx) in [str(x) for x in xs])
+            rec.update(idx=idx, before=cur, routed=routed, unrouted=[], cleared=False)
+            if (cur["bw"] or 0) > 0 and not body.get("live_ok"):
+                raise ValueError("idx %d carries %s Kbps -- not removed" % (idx, cur["bw"]))
+            for p in routed:
+                b.unroute_many(p, [idx])
+                rec["unrouted"].append(p)
+            b.clear_source(idx)
+            after = b.get([(k["mcast"], "string")]).get(k["mcast"])
+            if after:
+                raise RuntimeError("%s: idx %d still reads %s after clearing" % (ip, idx, after))
+            rec["cleared"] = True
+            return rec
+        _with_box(ip, remove)
+        _audit("srcremove", ip, 0, rec, tag="idx%d" % idx)
+        return jsonify(success=True, **rec)
+    except Exception as exc:
+        if rec:
+            _audit("srcremove", body.get("box", ""), 0, dict(rec, error=str(exc)), tag="idx%s" % body.get("idx"))
+        return jsonify(success=False, error=str(exc), **rec)
+
+
+
+def _audit(kind, ip, port, rec, tag=None):
     """Every change made from the ports panel is kept in runs/."""
     os.makedirs(RUNS_DIR, exist_ok=True)
-    with open(os.path.join(RUNS_DIR, "%s_%s_%s_p%d.jsonl" % (
-            time.strftime("%Y%m%d_%H%M%S"), kind, ip, port)), "w", encoding="utf-8") as f:
+    with open(os.path.join(RUNS_DIR, "%s_%s_%s_%s.jsonl" % (
+            time.strftime("%Y%m%d_%H%M%S"), kind, ip, tag or "p%d" % port)), "w", encoding="utf-8") as f:
         f.write(json.dumps(dict(rec, t=time.time(), box=ip, port=port)) + "\n")
 
 

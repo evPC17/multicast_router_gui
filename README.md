@@ -118,7 +118,12 @@ matches -- idx, source IP, the port it comes in on (with its label), VLAN, detec
 bandwidth and every port it is routed out of (`GET /api/sources`, read-only; the
 slot table is read fresh, ~5-7 s per router, all routers in parallel). Only
 mapped sources are listed; **Port sources** opens that ingress port in Source
-discovery, **+ List** adds the mapping to the Route list.
+discovery, **+ List** adds the mapping to the Route list. **Remove** (2026-11-26)
+deletes a mapping (`POST /api/source/remove`): refused during a run, rechecks the
+slot still holds that multicast, un-routes it from every port (diffed), clears the
+slot and reads it back; a stream with detected bandwidth must be confirmed by
+typing its multicast. Each removal is saved to `runs/*_srcremove_*.jsonl` with
+the source IP, ingress, VLAN and ports needed to recreate it.
 
 **Route list page (2026-11-11):** collect streams from any router and port, give each
 its own To (any router, any port, the same router included), and run them as one job.

@@ -41,6 +41,7 @@
            border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
     #banner { margin: 0 0 14px; }
     #banner.away { display: none; }
+    button.rm { color: var(--bad); border-color: var(--bad); }
     main { display: grid; grid-template-columns: 560px 1fr; gap: 18px; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
     .lbl { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
@@ -1281,11 +1282,38 @@ function drawSrc() {
              `<td>${s.ingress ? fsPort(b, s.ingress) : '—'}</td><td>${s.vlan ?? ''}</td><td class="num">${fmtLoad(s.bw_kbps)}</td>` +
              `<td>${s.routed.length ? s.routed.map(p => fsPort(b, p)).join('<br>') : '<span style="color:var(--muted)">not routed</span>'}</td>` +
              `<td class="use">${s.ingress ? `<button onclick="openDisc('${b.ip}',${s.ingress})" title="All streams arriving on this port">Port sources</button> ` : ''}` +
-             `<button onclick="fsToList('${b.ip}',${s.idx})" title="Add to the Route list (From = this mapping); set its To there">+ List</button></td></tr>`;
+             `<button onclick="fsToList('${b.ip}',${s.idx})" title="Add to the Route list (From = this mapping); set its To there">+ List</button> ` +
+             `<button class="rm" onclick="fsRemove('${b.ip}',${s.idx})" title="Un-route it from every port and delete this mapping (asks first)">Remove</button></td></tr>`;
     });
     if (!rows.length) t += `<tr><td colspan="9" style="color:var(--muted)">No mapping matches.</td></tr>`;
     $('fs').innerHTML = t;
     $('fs-wrap').style.display = 'block';
+}
+async function fsRemove(ip, idx) {
+    if (running) return showBanner('bad', 'A route run is in progress.');
+    const b = fs.boxes.find(x => x.ip === ip), s = b.sources.find(x => x.idx === idx);
+    const outs = s.routed.length ? s.routed.map(p => 'p' + p + ((b.ports[String(p)] || {}).label ? ' ' + b.ports[String(p)].label : '')).join(', ') : 'none';
+    const msg = `Remove source mapping idx ${idx} on ${ip}?\n\n${s.mcast}  src ${s.srcip || '?'}  in p${s.ingress || '?'}  vlan ${s.vlan ?? ''}\n` +
+                `Bandwidth: ${fmtLoad(s.bw_kbps)}\nRouted out: ${outs}\n\n` +
+                (s.routed.length ? `It is un-routed from ${s.routed.length} port(s) first, then the mapping is deleted.\n` : 'The mapping is deleted.\n') +
+                `Shared router -- this cannot be undone from here (details are saved in runs/).`;
+    if (!confirm(msg)) return;
+    let live_ok = false;
+    if (s.bw_kbps > 0) {
+        const t = prompt(`idx ${idx} is CARRYING ${fmtLoad(s.bw_kbps)} right now. Type the multicast (${s.mcast}) to remove it anyway:`);
+        if (t === null) return;
+        if (t.trim() !== s.mcast) return showBanner('bad', 'Not removed: the multicast did not match.');
+        live_ok = true;
+    }
+    showBanner('plan', `Removing idx ${idx} on <b>${esc(ip)}</b>…`);
+    try {
+        const r = await api('/api/source/remove', {box: ip, idx, mcast: s.mcast, live_ok});
+        showBanner('ok', `Removed ${esc(s.mcast)} (idx ${idx}) on <b>${esc(ip)}</b>` +
+                   (r.unrouted.length ? `, un-routed from ${r.unrouted.map(p => 'p' + p).join(', ')}` : '') + '.');
+    } catch (e) {
+        showBanner('bad', `idx ${idx} on ${esc(ip)}: ${esc(e.message)}`);
+    }
+    findSrc();
 }
 function fsToList(ip, idx) {
     const b = fs.boxes.find(x => x.ip === ip), s = b.sources.find(x => x.idx === idx);
