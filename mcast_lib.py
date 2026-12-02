@@ -570,7 +570,7 @@ class Box:
             got = self.get([(key(i), "integer") for i in idxs if i not in done])
             cur = {i: got.get(key(i)) or 0 for i in idxs if i not in done}
             if progress:
-                progress(int(time.time() - start), timeout, dict(cur, **done))
+                progress(int(time.time() - start), timeout, {**cur, **done})
             if not first:
                 for i, c in cur.items():
                     p = prev[i]
