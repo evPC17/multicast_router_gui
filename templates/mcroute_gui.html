@@ -105,6 +105,7 @@
     /* progress */
     .progress-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
     .progress-head .title { font-weight: 600; }
+    #btn-clear { flex: none; width: auto; margin-left: 6px; padding: 2px 6px; }
     .progress-head .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
     .bar { height: 6px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
     .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .35s ease; }
@@ -216,6 +217,10 @@
     .pv td.rlto input { width: 64px; padding: 3px 6px; font-size: 12px; margin-left: 4px; }
     .rls { font-size: 11px; font-weight: 600; color: var(--muted); }
     .rls.running { color: var(--accent); } .rls.routed, .rls.removed { color: var(--ok); }
+    tr.hi-run td { background: var(--panel-2); }
+    .chk { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); }
+    .chk input { width: auto; margin: 0; }
+    #t-hist .pv-head { grid-template-columns: minmax(200px, 360px) auto auto 1fr; }
     .rls.failed { color: #ff8a8d; } .rls.reverted, .rls.stopped { color: var(--warn); } .rls.dry { color: var(--plan); }
     #rl-path { margin-top: 18px; }
     @media (max-width: 1150px) { main { grid-template-columns: 1fr; } }
@@ -243,6 +248,7 @@
         <a data-p="disc" onclick="showTab('disc')">Source discovery</a>
         <a data-p="src" onclick="showTab('src')">Find a source</a>
         <a data-p="list" onclick="showTab('list')">Route list <span class="n" id="rl-n"></span></a>
+        <a data-p="hist" onclick="showTab('hist')">History</a>
     </nav>
     <div class="sum" id="side-sum"></div>
 </aside>
@@ -305,7 +311,7 @@
 
     <section class="right" id="right">
         <div class="card" id="path-card">
-            <div class="progress-head"><span class="title" id="run-title">Path</span><span class="count" id="run-count"></span></div>
+            <div class="progress-head"><span class="title" id="run-title">Path</span><span class="count" id="run-count"></span><button class="link" id="btn-clear" onclick="clearRun()" title="Clear this result from the screen (log, statuses). Nothing on the routers changes.">Clear</button></div>
             <div class="bar" id="bar"><div></div></div>
             <div class="chain" id="chain"><div class="empty">Pick From and To.</div></div>
             <div class="matrix-wrap" id="matrix-wrap" style="display:none"><table class="matrix" id="matrix"></table></div>
@@ -365,6 +371,23 @@
             </div>
             <div class="pv-meta" id="fs-meta">Every source mapping (idx) whose multicast matches, with its source IP, the port it comes in on, and every port it is routed out of. Read-only. Streams that are only discovered, not mapped, are not listed: see Source discovery.</div>
             <div class="pv-wrap" id="fs-wrap" style="display:none"><table class="pv" id="fs"></table></div>
+        </div>
+</div>
+
+<div class="page" id="t-hist">
+        <div class="card">
+            <h3 class="sec">Routes done</h3>
+            <div class="pv-head">
+                <input id="hi-q" placeholder="filter: multicast, source IP or router" autocomplete="off">
+                <label class="chk" title="Hide streams that failed (rolled back) or were removed later"><input type="checkbox" id="hi-live" checked> Still routed only</label>
+                <button class="link" onclick="loadHist()" title="Read runs/ again">↻</button>
+                <span></span>
+            </div>
+            <div class="pv-meta" id="hi-meta">Every live route run from runs/, newest first. Tick streams and load them into the Route list; from there you can Remove them (asks first) or route them again.</div>
+            <div class="pv-wrap" id="hi-wrap" style="display:none"><table class="pv" id="hi"></table></div>
+            <div class="sd-dest">
+                <button onclick="histToList()" title="Add the ticked streams to the Route list; nothing on the routers changes">Load ticked into list</button>
+            </div>
         </div>
 </div>
 
@@ -638,6 +661,7 @@ function sync() {
     $('rl-dry').classList.toggle('rm', running && runLive);
     $('rl-dry').title = running ? $('btn-dry').title : 'Read every box on every path; writes nothing';
     $('rl-go').disabled = $('rl-rm').disabled = running;
+    $('btn-clear').disabled = running;
     $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : 'IDLE';
     $('badge').classList.toggle('live', running && runLive);
 }
@@ -1120,7 +1144,7 @@ const sdKey = r => `${r.mcast}|${r.srcip}|${r.vlan}`;
 // Side menu, one page at a time (like the IPX's own web UI).  The Path card
 // (progress, questions, log) lives on Route and is moved under the list on
 // Route list, so a list run shows its progress where it was started.
-const PAGES = {route: 'Route', find: 'Find a port', disc: 'Source discovery', src: 'Find a source', list: 'Route list'};
+const PAGES = {route: 'Route', find: 'Find a port', disc: 'Source discovery', src: 'Find a source', list: 'Route list', hist: 'History'};
 let page = 'route';
 function showTab(t) {
     if (!PAGES[t]) t = 'route';
@@ -1132,6 +1156,7 @@ function showTab(t) {
     else if ($('path-card').parentElement !== $('right')) $('right').prepend($('path-card'));
     $('banner').classList.toggle('away', ($('banner').dataset.pg || t) !== t);
     if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+    if (t === 'hist' && !hist) loadHist();
     sideSum();
 }
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
@@ -1324,6 +1349,88 @@ function fsToList(ip, idx) {
     rlist.push({id: rlSeq++, ...it});
     rlSave(); drawList();
     showBanner('plan', `Added ${esc(s.mcast)} (idx ${idx} on <b>${esc(ip)}</b>) to the route list (${rlist.length} in it). Set its To on the Route list page.`);
+}
+
+// ---------------------------------------------------------------- history
+// Live route runs read back from runs/.  Loading streams into the Route list
+// writes nothing; Remove list (which asks first) is what un-routes them.
+let hist = null, hiSel = new Set();
+const hiKey = (r, n) => `${r.file}#${n}`;
+const hiWhen = s => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(9, 11)}:${s.slice(11, 13)}`;
+async function loadHist() {
+    $('hi-meta').textContent = 'Reading runs/…';
+    try { hist = await api('/api/history?limit=200'); hiSel = new Set(); drawHist(); }
+    catch (e) { $('hi-meta').innerHTML = `<span class="d">${esc(e.message)}</span>`; }
+}
+function hiState(i) { return i.pending ? 'running' : !i.ok ? 'failed' : i.removed ? 'removed' : 'routed'; }
+function drawHist() {
+    if (!hist) return;
+    const q = $('hi-q').value.trim().toLowerCase(), live = $('hi-live').checked;
+    let t = `<tr><th></th><th>Multicast</th><th>Source IP</th><th>From</th><th>To</th><th>Status</th></tr>`, shown = 0, runs = 0;
+    hist.runs.forEach(r => {
+        const rows = r.items.map((i, n) => ({i, n})).filter(({i}) =>
+            (!live || (hiState(i) === 'routed' && !i.newer)) &&
+            (!q || [i.mcast, i.srcip, i.src_box, i.dst_box].some(v => String(v || '').toLowerCase().includes(q))));
+        if (!rows.length) return;
+        runs++;
+        const all = rows.filter(({i}) => hiState(i) === 'routed'), on = all.every(({n}) => hiSel.has(hiKey(r, n)));
+        t += `<tr class="hi-run"><td>${all.length ? `<input type="checkbox" ${on ? 'checked' : ''} onclick="hiRun('${r.file}', this.checked)" title="Tick this run's routed streams">` : ''}</td>` +
+             `<td colspan="5"><b>${hiWhen(r.stamp)}</b> · ${r.kind === 'list' ? 'Route list' : 'Route'} · ${r.items.length} stream${r.items.length === 1 ? '' : 's'}` +
+             ` <span style="color:var(--muted)">${esc(r.file)}</span></td></tr>`;
+        rows.forEach(({i, n}) => {
+            const st = hiState(i), k = hiKey(r, n);
+            shown++;
+            t += `<tr class="sdr${hiSel.has(k) ? ' sel' : ''}"><td>${st === 'routed' ? `<input type="checkbox" ${hiSel.has(k) ? 'checked' : ''} onclick="hiTick('${k}', this.checked)">` : ''}</td>` +
+                 `<td>${esc(i.mcast)}</td><td>${esc(i.srcip)}</td>` +
+                 `<td>${esc(i.src_box)} ${i.src_idx ? `<span style="color:var(--muted)">idx ${esc(i.src_idx)}</span>` : 'p' + esc(i.in_port)}</td>` +
+                 `<td>${esc(i.dst_box)} p${esc(i.out_port)}</td>` +
+                 `<td><span class="rls ${st}">${st === 'running' ? 'IN PROGRESS' : st.toUpperCase()}</span>${st === 'removed' ? ` <span style="color:var(--muted);font-size:11px">${hiWhen(i.removed)}</span>` : ''}` +
+                 `${st === 'routed' && i.newer ? ' <span style="color:var(--muted);font-size:11px">routed again later</span>' : ''}</td></tr>`;
+        });
+    });
+    if (!shown) t += `<tr><td colspan="6" style="color:var(--muted)">Nothing matches.</td></tr>`;
+    $('hi').innerHTML = t;
+    $('hi-wrap').style.display = 'block';
+    $('hi-meta').innerHTML = `${shown} stream${shown === 1 ? '' : 's'} in ${runs} run${runs === 1 ? '' : 's'} · <b>${hiSel.size} ticked</b>` +
+        (live ? ' · showing still-routed only (as far as this tool knows: changes made outside it are not seen)' : '');
+}
+function hiTick(k, on) { on ? hiSel.add(k) : hiSel.delete(k); drawHist(); }
+function hiRun(file, on) {
+    const r = hist.runs.find(x => x.file === file);
+    r.items.forEach((i, n) => { if (hiState(i) === 'routed') on ? hiSel.add(hiKey(r, n)) : hiSel.delete(hiKey(r, n)); });
+    drawHist();
+}
+function histToList() {
+    if (!hist || !hiSel.size) return showBanner('bad', 'Tick at least one routed stream.');
+    let added = 0, dup = 0;
+    hist.runs.forEach(r => r.items.forEach((i, n) => {
+        if (!hiSel.has(hiKey(r, n))) return;
+        const it = {src_box: i.src_box, in_port: i.in_port, src_idx: i.src_idx, mcast: i.mcast, srcip: i.srcip,
+                    vlan: null, src_label: '', dst_box: i.dst_box, out_port: i.out_port, on: true};
+        if (rlist.some(x => x.src_box === it.src_box && x.mcast === it.mcast && x.srcip === it.srcip &&
+                            x.dst_box === it.dst_box && x.out_port === it.out_port)) return dup++;
+        rlist.push({id: rlSeq++, ...it}); added++;
+    }));
+    rlSave(); drawList(); hiSel = new Set(); drawHist();
+    showBanner('plan', `Loaded ${added} stream${added === 1 ? '' : 's'} into the Route list` + (dup ? ` (${dup} already there)` : '') +
+        `. Nothing was changed on the routers. <a onclick="showTab('list')" style="cursor:pointer;color:var(--accent)">Open Route list ›</a> to Remove or re-route them.`);
+}
+
+// ---------------------------------------------------------------- clear the last result
+// Only the display: the path card, the Route list status column and the banner.
+// Nothing on the routers and nothing in runs/ is touched.
+function clearRun() {
+    if (running) return;
+    $('log').innerHTML = ''; $('logbox').open = false;
+    hideAsk(); hideBanner();
+    rlist.forEach(x => { delete x.status; delete x.detail; });
+    batchMode = false; batchIds = [];
+    resetView([], []);
+    $('run-title').textContent = 'Path'; $('run-count').textContent = '';
+    $('bar').className = 'bar'; $('bar').firstElementChild.style.width = '0%';
+    $('chain').innerHTML = '<div class="empty">Pick From and To.</div>'; $('matrix-wrap').style.display = 'none';
+    drawList(); showTab(page);
+    previewPath();
 }
 
 function addDiscToList() {

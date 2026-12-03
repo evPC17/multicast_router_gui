@@ -591,6 +591,84 @@ def sources():
     return jsonify(success=True, q=q, t=time.time(), boxes=res)
 
 
+def _run_items(path):
+    """One live route/remove run log -> (params, [item]), each item with its
+    own outcome.  List runs carry it in batch_done; a Route-page run is read per
+    stream: it finished on the last hop and was not rolled back."""
+    ev = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                ev.append(json.loads(line))
+            except ValueError:
+                pass
+    if not ev or ev[0].get("kind") != "params":
+        return None, []
+    p = ev[0]["params"]
+    p["_finished"] = any(e["kind"] == "done" for e in ev)
+    if p.get("kind") == "batch":
+        ok = next((e["item_ok"] for e in ev if e["kind"] == "batch_done"), [])
+        items = [dict(src_box=i.get("src_box"), in_port=str(i.get("in_port") or ""),
+                      src_idx=str(i.get("src_idx") or ""), mcast=i.get("mcast"),
+                      srcip=i.get("srcip") or "", dst_box=i.get("dst_box"),
+                      out_port=str(i.get("out_port") or ""),
+                      ok=bool(ok[n]) if n < len(ok) else False)
+                 for n, i in enumerate(p.get("items", []))]
+        return p, items
+    flows = p.get("flows") or []
+    path_ev = next((e for e in ev if e["kind"] == "path"), None)
+    last = len(path_ev["hops"]) - 1 if path_ev else -1
+    rolled = {k for e in ev if e["kind"] == "rollback_done" for k in e.get("flows", [])}
+    finished = {e.get("flow") for e in ev if e["kind"] == "hop_done" and e.get("hop") == last}
+    done_ok = any(e["kind"] == "done" and e.get("ok") for e in ev)
+    items = []
+    for k, f in enumerate(flows):
+        idx = f.get("src_idx") if f.get("src_idx") is not None else p.get("src_idx")
+        inp = f.get("in_port") if f.get("in_port") is not None else p.get("in_port")
+        outp = f.get("out_port") if f.get("out_port") is not None else p.get("out_port")
+        ok = k not in rolled and (k in finished or (done_ok and p.get("undo")))
+        items.append(dict(src_box=p.get("src_box"), in_port=str(inp or "") if idx is None else "",
+                          src_idx=str(idx or ""), mcast=f.get("mcast"),
+                          srcip=f.get("srcip") or p.get("srcip") or "", dst_box=p.get("dst_box"),
+                          out_port=str(outp or ""), ok=bool(ok)))
+    return p, items
+
+
+@app.route("/api/history")
+def history():
+    """Live route runs from runs/, newest first, each stream with its outcome and
+    whether a later live Remove took it out again.  Read-only (log files only)."""
+    limit = min(int(request.args.get("limit", 100)), 500)
+    names = sorted((n for n in os.listdir(RUNS_DIR) if n.endswith(("_route_live.jsonl", "_undo_live.jsonl"))),
+                   reverse=True) if os.path.isdir(RUNS_DIR) else []
+    key = lambda i: (i["src_box"], i["mcast"], i["srcip"], i["dst_box"], i["out_port"])
+    removed, newest, routes = {}, set(), []
+    for n in names:                          # newest first
+        try:
+            p, items = _run_items(os.path.join(RUNS_DIR, n))
+        except Exception:
+            continue
+        if p is None:
+            continue
+        stamp = n[:15]
+        if n.endswith("_undo_live.jsonl"):
+            for i in items:
+                if i["ok"]:
+                    removed.setdefault(key(i), stamp)    # newest removal wins
+            continue
+        for i in items:
+            r = removed.get(key(i))
+            i["removed"] = r if r and r > stamp else ""
+            i["pending"] = not p["_finished"]
+            i["newer"] = key(i) in newest       # routed again by a later run
+            if i["ok"]:
+                newest.add(key(i))
+        if len(routes) < limit:
+            routes.append(dict(file=n, stamp=stamp, kind="list" if p.get("kind") == "batch" else "route",
+                               items=items))
+    return jsonify(success=True, runs=routes)
+
+
 @app.route("/api/source/remove", methods=["POST"])
 def source_remove():
     """POST {box, idx, mcast, live_ok}: delete one source mapping.  Shared

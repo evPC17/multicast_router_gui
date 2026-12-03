@@ -112,6 +112,14 @@ source IP, VLAN, mapped index, and the mapping's bandwidth (64) when it has one.
 - **+ Add to list** puts the ticked streams in the Route list (below), with the
   Send-to destination if one is set.
 
+**History page (2026-12-03):** every live route run read back from `runs/`
+(`GET /api/history`), newest first, each stream marked ROUTED, FAILED (rolled
+back) or REMOVED (a later live Remove took it out). Tick streams and **Load
+ticked into list**; from the Route list they can be removed or routed again.
+Only what this tool did is known -- changes made elsewhere are not seen.
+**Clear** on the path card clears the last result from the screen (log, list
+statuses); nothing on the routers or in `runs/` changes.
+
 **Find a source page (2026-11-19):** type a multicast (or part of one, e.g.
 `239.16.242.`) and pick a router or **All routers**: every source mapping that
 matches -- idx, source IP, the port it comes in on (with its label), VLAN, detected
