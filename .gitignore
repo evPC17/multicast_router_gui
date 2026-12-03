@@ -4,3 +4,5 @@ __pycache__/
 runs/
 # generated knowledge graph
 graphify-out/
+# built exe (deploy\build_exe.ps1)
+deploy/dist/

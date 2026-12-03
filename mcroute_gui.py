@@ -16,6 +16,7 @@ import argparse
 import ipaddress
 import json
 import os
+import sys
 import threading
 import time
 import traceback
@@ -34,7 +35,10 @@ _lock = threading.Lock()
 JOB = {"id": 0, "running": False, "ok": None, "events": [], "params": None}
 
 
-RUNS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
+# Built as mcroute.exe (PyInstaller) the code unpacks to a temp dir on every start,
+# so run history must live next to the .exe, not next to the code.
+RUNS_DIR = os.path.join(os.path.dirname(os.path.abspath(
+    sys.executable if getattr(sys, "frozen", False) else __file__)), "runs")
 
 
 def _add(kind, **data):
