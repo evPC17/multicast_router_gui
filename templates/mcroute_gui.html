@@ -243,7 +243,7 @@
 <aside class="side">
     <nav class="menu" id="menu">
         <div class="mhead">Menu</div>
-        <a data-p="route" onclick="showTab('route')">Route</a>
+        <a data-p="route" onclick="showTab('route')">Manual Route</a>
         <a data-p="find" onclick="showTab('find')">Find a port</a>
         <a data-p="disc" onclick="showTab('disc')">Source discovery</a>
         <a data-p="src" onclick="showTab('src')">Find a source</a>
@@ -311,7 +311,7 @@
 
     <section class="right" id="right">
         <div class="card" id="path-card">
-            <div class="progress-head"><span class="title" id="run-title">Path</span><span class="count" id="run-count"></span><button class="link" id="btn-clear" onclick="clearRun()" title="Clear this result from the screen (log, statuses). Nothing on the routers changes.">Clear</button></div>
+            <div class="progress-head"><span class="title" id="run-title">Path</span><span class="count" id="run-count"></span><button class="link" id="btn-clear" onclick="clearRun()" title="Clear the Route form and this result from the screen (log, statuses). Nothing on the routers changes.">Clear</button></div>
             <div class="bar" id="bar"><div></div></div>
             <div class="chain" id="chain"><div class="empty">Pick From and To.</div></div>
             <div class="matrix-wrap" id="matrix-wrap" style="display:none"><table class="matrix" id="matrix"></table></div>
@@ -402,7 +402,7 @@
                     <button id="rl-rm" class="rm" onclick="runList(true, true)" title="Un-route and delete the ticked streams (asks first)">Remove list</button>
                     <button class="link" onclick="rlClear()" title="Empty the list (the routers are not touched)">Clear list</button>
                 </div>
-                <div class="pv-meta">Options (VLAN, expected rate, all or nothing) come from the Route page. Streams are grouped by From → To router; groups run one after another, and Cancel + revert covers all of them.</div>
+                <div class="pv-meta">Options (VLAN, expected rate, all or nothing) come from the Manual Route page. Streams are grouped by From → To router; groups run one after another, and Cancel + revert covers all of them.</div>
         </div>
         <div id="rl-path"></div>
 </div>
@@ -740,7 +740,11 @@ function render() {
 
 async function previewPath() {
     const src = $('src-box').value, dst = $('dst-box').value;
-    if (!src || !dst) return;
+    if (!src || !dst) {
+        if (!running) { resetView([], []); $('run-title').textContent = 'Path'; $('run-count').textContent = '';
+                        $('chain').innerHTML = '<div class="empty">Pick From and To.</div>'; $('matrix-wrap').style.display = 'none'; }
+        return;
+    }
     let b;
     try { b = body(false, false); } catch (e) { return; }
     const q = new URLSearchParams({from: src, to: dst, in_port: b.in_port || '', out_port: b.out_port || ''});
@@ -945,6 +949,7 @@ function stopRun() {
 async function startForm(live, undo) {
     let b;
     try { b = body(live, undo); } catch (e) { return showBanner('bad', esc(e.message)); }
+    if (!b.src_box || !b.dst_box) return showBanner('bad', 'Pick the From and To routers.');
     if (!b.flows.length) { focusLast(); return showBanner('bad', 'Enter a multicast.'); }
     if (live) {
         await previewPath();
@@ -1083,7 +1088,7 @@ function usePort(side, ip, port) {
     inp.value = port;
     inp.classList.remove('bad');
     inp.dispatchEvent(new Event('change'));
-    showBanner('plan', `${side === 'src' ? 'From' : 'To'} set to <b>${esc(ip)} p${port}</b> on the Route page.`);
+    showBanner('plan', `${side === 'src' ? 'From' : 'To'} set to <b>${esc(ip)} p${port}</b> on the Manual Route page.`);
     sideSum();
 }
 
@@ -1144,7 +1149,7 @@ const sdKey = r => `${r.mcast}|${r.srcip}|${r.vlan}`;
 // Side menu, one page at a time (like the IPX's own web UI).  The Path card
 // (progress, questions, log) lives on Route and is moved under the list on
 // Route list, so a list run shows its progress where it was started.
-const PAGES = {route: 'Route', find: 'Find a port', disc: 'Source discovery', src: 'Find a source', list: 'Route list', hist: 'History'};
+const PAGES = {route: 'Manual Route', find: 'Find a port', disc: 'Source discovery', src: 'Find a source', list: 'Route list', hist: 'History'};
 let page = 'route';
 function showTab(t) {
     if (!PAGES[t]) t = 'route';
@@ -1169,7 +1174,7 @@ function sideSum() {
         `<div><span class="k">From</span> ${esc($('src-box').value || '–')}${ip ? ' p' + ip : ''}</div>` +
         `<div><span class="k">To</span> ${esc($('dst-box').value || '–')}${op ? ' p' + op : ''}</div>` +
         `<div><span class="k">Streams</span> ${n}</div>` +
-        (page !== 'route' ? `<div style="margin-top:4px"><a onclick="showTab('route')">Open Route ›</a></div>` : '');
+        (page !== 'route' ? `<div style="margin-top:4px"><a onclick="showTab('route')">Open Manual Route ›</a></div>` : '');
 }
 
 function openDisc(ip, port) {
@@ -1417,8 +1422,9 @@ function histToList() {
 }
 
 // ---------------------------------------------------------------- clear the last result
-// Only the display: the path card, the Route list status column and the banner.
-// Nothing on the routers and nothing in runs/ is touched.
+// The screen only: the Route form (From / To, ports, streams), the path card, the
+// Route list status column and the banner.  The Route list's streams, the routers
+// and runs/ are not touched.  Options (VLAN, rate, all or nothing) are kept.
 function clearRun() {
     if (running) return;
     $('log').innerHTML = ''; $('logbox').open = false;
@@ -1429,8 +1435,9 @@ function clearRun() {
     $('run-title').textContent = 'Path'; $('run-count').textContent = '';
     $('bar').className = 'bar'; $('bar').firstElementChild.style.width = '0%';
     $('chain').innerHTML = '<div class="empty">Pick From and To.</div>'; $('matrix-wrap').style.display = 'none';
-    drawList(); showTab(page);
-    previewPath();
+    ['src-box', 'dst-box', 'in-port', 'out-port'].forEach(id => { $(id).value = ''; $(id).classList.remove('bad'); });
+    setRows([]); save();
+    drawList(); showTab(page); sideSum();
 }
 
 function addDiscToList() {
@@ -1632,8 +1639,8 @@ async function resume() {
 async function init() {
     try { topo = await api('/api/topology'); } catch (e) { showBanner('bad', 'topology: ' + esc(e.message)); }
     const opts = topo.boxes.map(b => `<option value="${b.ip}">${b.ip} · ${esc(b.model || b.kind)}</option>`).join('');
-    $('src-box').innerHTML = opts;
-    $('dst-box').innerHTML = opts;
+    $('src-box').innerHTML = '<option value="">Pick a router…</option>' + opts;
+    $('dst-box').innerHTML = '<option value="">Pick a router…</option>' + opts;
     $('pv-box').innerHTML = '<option value="">Pick a router…</option><option value="*">All routers</option>' + opts;
     $('pv-box').addEventListener('change', () => loadPortList());
     $('sd-box').innerHTML = '<option value="">Pick a router…</option>' + opts;
