@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pushing main deploys it to the lab PC (build mcroute.exe, drop it on
+# \\1212RD13\mcroute).  Enabled once per clone with:
+#   git config core.hooksPath deploy/hooks
+# A failed deploy does NOT stop the push; it says so.  Skip it: git push --no-verify
+zero=0000000000000000000000000000000000000000
+sha=
+while read lref lsha rref rsha; do
+    if [ "$rref" = "refs/heads/main" ] && [ "$lsha" != "$zero" ]; then sha=$lsha; fi
+done
+[ -n "$sha" ] || exit 0
+top=$(git rev-parse --show-toplevel)
+echo "mcroute: deploying $(git rev-parse --short "$sha") to the lab PC..."
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$top/deploy/deploy.ps1" -Rev "$sha" \
+    || echo "mcroute: lab PC deploy FAILED -- push continues; rerun deploy\\deploy.ps1" >&2
+exit 0

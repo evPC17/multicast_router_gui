@@ -8,7 +8,7 @@
 #   C:\mcroute\app\mcroute.exe   the running app (its runs\ history lives next to it)
 #   C:\mcroute\incoming          shared as \\<this PC>\mcroute -- the dev PC drops new builds here
 #   task "mcroute app"           starts the GUI at boot, restarts it if it dies
-#   task "mcroute update"        every 2 min: new exe dropped? -> wait for idle -> swap -> restart
+#   task "mcroute update"        watcher from boot: new exe dropped? -> wait for idle -> swap -> restart (~5 s)
 #   firewall rule                TCP 5050 inbound, only from -AllowFrom
 param(
     [Parameter(Mandatory = $true)] [string] $PushUser,   # account the dev PC copies as
@@ -40,9 +40,8 @@ $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -Rest
 $sys = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $app = New-ScheduledTaskAction -Execute "$Root\app\mcroute.exe" -Argument "--host 0.0.0.0 --port $Port" -WorkingDirectory "$Root\app"
 Register-ScheduledTask -TaskName "mcroute app" -Action $app -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $set -Principal $sys -Force | Out-Null
-$upd = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$Root\labpc_update.ps1`" -Root `"$Root`" -Port $Port"
-$every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
-Register-ScheduledTask -TaskName "mcroute update" -Action $upd -Trigger $every -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew) -Principal $sys -Force | Out-Null
+$upd = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Root\labpc_update.ps1`" -Root `"$Root`" -Port $Port"
+Register-ScheduledTask -TaskName "mcroute update" -Action $upd -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $set -Principal $sys -Force | Out-Null
 
 # 4. firewall
 if (-not (Get-NetFirewallRule -DisplayName "mcroute $Port" -ErrorAction SilentlyContinue)) {
@@ -50,6 +49,7 @@ if (-not (Get-NetFirewallRule -DisplayName "mcroute $Port" -ErrorAction Silently
 }
 
 Start-ScheduledTask -TaskName "mcroute app"
+Start-ScheduledTask -TaskName "mcroute update"
 Start-Sleep 8
 try { Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$Port/api/run" | Out-Null; Write-Host "OK: http://$env:COMPUTERNAME`:$Port" }
 catch { Write-Warning "app did not answer yet -- check Task Scheduler > 'mcroute app'" }
