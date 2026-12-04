@@ -491,6 +491,115 @@ class Box:
                 self.filter_note = "filter mode not set (%s)" % exc
         return display_idx
 
+    # ---- reusing an idle slot when the IGMP table is full ------------------ #
+    # MEASURED 2026-12-04, 123.5 (3080IPX-64-G6): exactly 1024 of its 2048 slots
+    # have IGMP on (filter 0 Include / 1 Exclude) -- the box's limit.  A new slot
+    # then cannot be switched on ("IPC Set error" on 53.<i>), stays Off, never
+    # joins, and a switch-fed port passes 0 Kbps.  An existing slot that already
+    # has IGMP on keeps it when its fields are overwritten, so the way in is to
+    # take over an idle one.  Picking which is the user's call: it is someone
+    # else's mapping (the old values are put back if the run rolls back).
+
+    def _read_col(self, varid, idxs, typ="integer"):
+        sfx = {"integer": "@i", "string": "@s"}[typ]
+        r = self.get([("%s.%d%s" % (varid, i - 1, sfx), typ) for i in idxs])
+        return {i: r.get("%s.%d%s" % (varid, i - 1, sfx)) for i in idxs}
+
+    def routed_anywhere(self):
+        """Displayed idxs routed out of any port (one crosspoint read covers the box)."""
+        state = self.crosspoints(1).get("state", {})
+        return {int(i) for xs in state.values() for i in xs}
+
+    def reuse_candidates(self, limit=30):
+        """Mappings that could be taken over: IGMP on, routed out of no port, and
+        not carrying traffic as far as the box can tell.  Lowest index first.
+        Bandwidth is only known where monitoring is on (bw_known); elsewhere it
+        reads 0 whatever arrives -- 'routed nowhere' is the stronger sign."""
+        v = self.v
+        if not v["filtermode"]:
+            raise DeviceError("%s (%s) has no IGMP filter setting -- reuse does not apply"
+                              % (self.ip, self.model))
+        self._slots = None                          # fresh: the box is shared
+        used = sorted(i for i, m in self.slot_table().items() if m)
+        fm = self._read_col(v["filtermode"], used)
+        on = [i for i in used if fm[i] in (0, 1)]
+        routed = self.routed_anywhere()
+        out = []
+        for i in [i for i in on if i not in routed]:
+            if len(out) >= limit:
+                break
+            s = self.source_info(i)
+            mon = self.get1("%s.%d" % (v["bwmon"], i - 1)) if v["bwmon"] else None
+            if s["bw_kbps"] or s["filter"] not in (0, 1):
+                continue
+            out.append(dict(s, bw_known=mon == 2))
+        return dict(candidates=out, igmp_on=len(on), slots_used=len(used),
+                    routed_nowhere=len([i for i in on if i not in routed]))
+
+    def replace_source(self, display_idx, mcast, srcip, ui_port, vlan, expect=None):
+        """Take over an existing mapping that has IGMP on: overwrite address,
+        source, port and vlan in place.  Refuses if it is routed anywhere, carries
+        traffic, has IGMP off, or no longer holds `expect`.  Returns the old values
+        for restore_source."""
+        v, i = self.v, display_idx - 1
+        old = self.source_info(display_idx)
+        old["bwmon"] = self.get1("%s.%d" % (v["bwmon"], i)) if v["bwmon"] else None
+        if not old["mcast"]:
+            raise DeviceError("%s: idx %d is empty now -- pick again" % (self.ip, display_idx))
+        if expect and old["mcast"] != expect:
+            raise DeviceError("%s: idx %d now holds %s, not %s -- pick again"
+                              % (self.ip, display_idx, old["mcast"], expect))
+        if v["filtermode"] and old["filter"] not in (0, 1):
+            raise DeviceError("%s: idx %d has IGMP off -- taking it over would not help"
+                              % (self.ip, display_idx))
+        if display_idx in self.routed_anywhere():
+            raise DeviceError("%s: idx %d (%s) is routed out of a port now -- not idle"
+                              % (self.ip, display_idx, old["mcast"]))
+        if old["bw_kbps"]:
+            raise DeviceError("%s: idx %d (%s) carries %s Kbps -- not idle"
+                              % (self.ip, display_idx, old["mcast"], old["bw_kbps"]))
+        self._write_mapping(display_idx, mcast, srcip, ui_port, vlan, 2)
+        self.filter_note = None
+        if v["filtermode"]:
+            f = self.get1("%s.%d" % (v["filtermode"], i))
+            if f not in (0, 1):
+                try:
+                    self.set1("%s.%d" % (v["filtermode"], i), FILTER_INCLUDE, "integer")
+                except DeviceError as exc:
+                    self.filter_note = "filter mode reset to %s and not set back (%s)" % (f, exc)
+        return old
+
+    def restore_source(self, display_idx, old):
+        """Put back what replace_source overwrote (rollback)."""
+        self._write_mapping(display_idx, old["mcast"], old["srcip"], old["ingress"],
+                            old["vlan"], old["bwmon"])
+        if self.v["filtermode"] and old.get("filter") is not None:
+            cur = self.get1("%s.%d" % (self.v["filtermode"], display_idx - 1))
+            if cur != old["filter"]:
+                self.set1("%s.%d" % (self.v["filtermode"], display_idx - 1), old["filter"], "integer")
+
+    def _write_mapping(self, display_idx, mcast, srcip, ui_port, vlan, bwmon):
+        """Overwrite an EXISTING entry: address first (read back), then the rest."""
+        v, i = self.v, display_idx - 1
+        key = "%s.%d@s" % (v["mcast"], i)
+        self.set([{"id": key, "type": "string", "value": mcast, "value-length": len(mcast)}])
+        for _ in range(10):
+            if self.get([(key, "string")]).get(key) == mcast:
+                break
+            time.sleep(0.5)
+        else:
+            raise DeviceError("%s: slot %d did not take %s" % (self.ip, display_idx, mcast))
+        if self._slots is not None:
+            self._slots[display_idx] = mcast
+        params = [{"id": "%s.%d@s" % (v["srcip"], i), "type": "string",
+                   "value": srcip or "", "value-length": len(srcip or "")},
+                  {"id": "%s.%d@i" % (v["ingress"], i), "type": "integer", "value": ui_port}]
+        if vlan is not None:
+            params.append({"id": "%s.%d@i" % (v["vlan"], i), "type": "integer", "value": vlan})
+        if v["bwmon"] and bwmon is not None:
+            params.append({"id": "%s.%d@i" % (v["bwmon"], i), "type": "integer", "value": bwmon})
+        self.set(params)
+
     def enable_bw_monitor(self, display_idx):
         if self.v["bwmon"]:
             self.set1("%s.%d" % (self.v["bwmon"], display_idx - 1), 2, "integer")

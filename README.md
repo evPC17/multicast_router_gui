@@ -199,6 +199,13 @@ Earlier page (removed 2026-11-10); the engine behaviour below still holds:
   source added by hand. It uses the source IP you gave, or one learned from an earlier
   hop's mapping, and the VLAN the other sources on that port use (IPX edge ports: 0,
   NATX inter-box links: 1).
+- **IGMP table full -> take over an idle slot (2026-12-04):** when a manual add on the
+  first router cannot switch IGMP on (see the trap below) and no traffic arrives, the
+  failure banner offers **Take over an idle slot**. It lists that router's mappings
+  that already have IGMP on, are routed out of no port and show no traffic, lowest
+  index first (about 20 s to read). Pick one and the same route runs again with
+  your multicast written into that slot; if it fails, the slot is put back exactly as
+  it was. It is someone else's mapping, so the choice is yours. CLI: `--reuse-idx N`.
 - **Safety:** one run at a time. Listens on 127.0.0.1 only, so it is not exposed to the
   network unless you pass `--host`. Reloading the page mid-run picks the run back up.
 
@@ -285,6 +292,15 @@ must not rule out the real mapping (2026-10-22).
 `239.123.10.8` was arriving at 25 Mbps on 123.6 port 1 and never once appeared in
 that port's discovery table. Map it manually and read the bandwidth before
 concluding anything.
+
+**g3 routers allow 1024 sources with IGMP on, and 123.5 is at the limit.** MEASURED
+2026-12-04: 930 Include + 94 Exclude = exactly 1024 of 2048 slots; every other slot is
+Off. A new slot cannot be switched on (`IPC Set error` on `53.<i>`), so the IPX never
+joins and a switch-fed port reads 0 Kbps -- the log line to look for is
+`!! filter mode not set (... IPC Set error ...)`. Not an index limit: Include slots go
+up to 1603. A slot that already has IGMP on keeps it when its fields are overwritten,
+which is what "use a lower index" was really doing. 815 of the 1024 are routed out of
+no port.
 
 **A freshly created source reports a garbage first bandwidth reading.** A slot that
 had just been written read 47,163 Kbps for a stream that was not arriving at all,

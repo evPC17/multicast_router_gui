@@ -132,6 +132,10 @@ class Journal:
     def mapped(self, box, idx, flow=0):
         self.entries.append((flow, "map", box, idx))
 
+    def replaced(self, box, idx, old, flow=0):
+        """Someone else's idle mapping taken over (reuse): put back on rollback."""
+        self.entries.append((flow, "replace", box, idx, old))
+
     def unrouted(self, box, port, idxs, flow=0):
         """Someone else's copies taken off `port` to make room: re-routed on rollback."""
         self.entries.append((flow, "unroute", box, port, list(idxs)))
@@ -176,6 +180,17 @@ class Journal:
                 log("  !! ROLLBACK FAILED on %s: %s" % (box.ip, exc))
                 log("     re-route by hand: %s port %s inputs %s" % (box.ip, port, idxs))
         for flow, kind, box, *rest in reversed(mine):
+            if kind == "replace":
+                idx, old = rest
+                try:
+                    box.restore_source(idx, old)
+                    log("  put back %s idx %s as it was (%s src %s port %s)"
+                        % (box.ip, idx, old["mcast"], old["srcip"], old["ingress"]))
+                except Exception as exc:
+                    log("  !! ROLLBACK FAILED on %s: %s" % (box.ip, exc))
+                    log("     restore by hand: %s idx %s = %s src %s port %s vlan %s"
+                        % (box.ip, idx, old["mcast"], old["srcip"], old["ingress"], old["vlan"]))
+                continue
             if kind != "map":
                 continue
             idx = rest[0]
@@ -316,6 +331,7 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     # only then may it rule out a mapping on the right port from another sender.
     src_seen = {k: False for k in range(F)}
     measured = {k: 0 for k in range(F)}
+    added = {}          # flow -> idx added on hop 1 whose IGMP could not be switched on
 
     # A flow may carry its own ingress port on the first box ("in_port" key,
     # None = read it from its src_idx); the group's in_port is the default.
@@ -347,6 +363,28 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
         emit("hop_fail", hop=n, flow=k, ip=hops[n][0], error=str(exc))
         undone = journal.rollback(flog(k), flows={k})
         emit("rollback_done", writes=undone, flows=[k])
+
+    def place(k, n, box, mc, src, ingress, use_vlan, L):
+        """Map a flow that is not mapped yet: the lowest free slot, or -- first hop,
+        when the user picked one (reuse_idx) -- an idle mapping that already has
+        IGMP on, taken over and put back on rollback."""
+        r = flows[k].get("reuse_idx") if n == 0 else None
+        if r is None:
+            idx = box.lowest_free_index()
+            journal.mapped(box, idx, k)
+            box.add_source(mc, src, ingress, use_vlan, display_idx=idx)
+            report_added(box, idx, L)
+            if n == 0 and getattr(box, "filter_note", None):
+                added[k] = idx
+            return idx
+        old = box.replace_source(r, mc, src, ingress, use_vlan,
+                                 expect=flows[k].get("reuse_mcast"))
+        journal.replaced(box, r, old, k)
+        L("    TOOK OVER idx %s (was %s src %s port %s, routed nowhere, IGMP %s) -- put back "
+          "if this run rolls back" % (r, old["mcast"], old["srcip"], old["ingress"],
+                                      "include" if old["filter"] == 0 else "exclude"))
+        report_added(box, r, L)
+        return r
 
     def settle_copies(k, n, box, port, mc, clash):
         """Other copies of `mc` already routed out `port`: show them (source IP,
@@ -597,20 +635,15 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                         L("    discovered on port %s (src %s, vlan %s), not mapped"
                           % (ingress, seen[0]["srcip"], seen[0]["vlan"]))
                         if not live:
-                            L("    would map at lowest free slot")
+                            L("    would map at %s" % _where(f, n))
                             finish(n, k, ip, "WOULD ADD", discovered=True)
                             continue
-                        # Reserve and journal the slot BEFORE writing it: the address
+                        # place() journals the slot BEFORE writing it: the address
                         # write is what creates the entry, so a failure part-way
                         # through still leaves one behind for rollback to find.
-                        idx = box.lowest_free_index()
-                        journal.mapped(box, idx, k)
                         row = next((r for r in seen if r["srcip"] == known_src[k]), seen[0])
-                        box.add_source(mc, known_src[k] or row["srcip"],
-                                       ingress,
-                                       vlan if vlan is not None else row["vlan"],
-                                       display_idx=idx)
-                        report_added(box, idx, L)
+                        idx = place(k, n, box, mc, known_src[k] or row["srcip"], ingress,
+                                    vlan if vlan is not None else row["vlan"], L)
                     else:
                         # Absence from discovery is NOT absence of traffic -- we
                         # routed a stream on 2026-09-24 that was arriving at 25 Mbps
@@ -623,13 +656,10 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                         L("    NOT in discovery on port %s -- adding manually" % ingress)
                         use_vlan = vlan if vlan is not None else infer_vlan(box, ingress, L)
                         if not live:
-                            L("    would map at lowest free slot (vlan %s)" % use_vlan)
+                            L("    would map at %s (vlan %s)" % (_where(f, n), use_vlan))
                             finish(n, k, ip, "WOULD ADD", discovered=False, vlan=use_vlan)
                             continue
-                        idx = box.lowest_free_index()
-                        journal.mapped(box, idx, k)
-                        box.add_source(mc, known_src[k], ingress, use_vlan, display_idx=idx)
-                        report_added(box, idx, L)
+                        idx = place(k, n, box, mc, known_src[k], ingress, use_vlan, L)
                     c["idx"] = idx
                     to_route.append(k)
                 except FlowError as exc:
@@ -729,14 +759,29 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                             # Nothing downstream can work, so stop here rather than
                             # building more hops that carry nothing.
                             si = box.source_info(c["idx"])
-                            exc = FlowError(k,
-                                "%s is not arriving on %s port %s -- mapped it (idx %s, "
-                                "src %s, vlan %s) and routed it, but the source reports "
-                                "no traffic. A mapping matches only if source IP, port "
-                                "AND vlan are right -- check those, then the playout "
-                                "(or, on a twister return port, its filter and ethroute)."
-                                % (flows[k]["mcast"], ip, c["ingress"], c["idx"],
-                                   si["srcip"], si["vlan"]))
+                            if added.get(k) == c["idx"]:
+                                # IGMP could not be switched on for the new slot (the
+                                # box's IGMP table is full): offer to take over an idle
+                                # mapping that has it.  The user picks; the GUI re-runs.
+                                emit("reuse_offer", hop=n, flow=k, ip=ip, port=c["ingress"],
+                                     mcast=flows[k]["mcast"])
+                                exc = FlowError(k,
+                                    "%s is not arriving on %s port %s -- IGMP could not be "
+                                    "switched on for the new slot (idx %s): this router's "
+                                    "IGMP table is full, so it never joined the stream. "
+                                    "Take over an idle slot that already has IGMP on, or "
+                                    "check source IP / port / vlan (src %s, vlan %s)."
+                                    % (flows[k]["mcast"], ip, c["ingress"], c["idx"],
+                                       si["srcip"], si["vlan"]))
+                            else:
+                                exc = FlowError(k,
+                                    "%s is not arriving on %s port %s -- mapped it (idx %s, "
+                                    "src %s, vlan %s) and routed it, but the source reports "
+                                    "no traffic. A mapping matches only if source IP, port "
+                                    "AND vlan are right -- check those, then the playout "
+                                    "(or, on a twister return port, its filter and ethroute)."
+                                    % (flows[k]["mcast"], ip, c["ingress"], c["idx"],
+                                       si["srcip"], si["vlan"]))
                             if atomic:
                                 raise exc
                             drop_flow(k, n, exc)
@@ -772,12 +817,18 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     return all(flow_ok), results, flow_ok
 
 
+def _where(f, n):
+    r = f.get("reuse_idx") if n == 0 else None
+    return "lowest free slot" if r is None else "idx %s (taking it over, as chosen)" % r
+
+
 def route_one(topo, mcast, srcip, src_ip_box, in_port, dst_ip, vlan,
               live, undo, stream_kbps, log, out_port=None, src_idx=None,
-              event=None):
+              event=None, reuse_idx=None):
     """One multicast: a group of one.  Returns (ok, [(ip, status), ...])."""
     ok, results, _ = route_group(
-        topo, [dict(mcast=mcast, srcip=srcip, src_idx=src_idx)], src_ip_box, in_port,
+        topo, [dict(mcast=mcast, srcip=srcip, src_idx=src_idx, reuse_idx=reuse_idx)],
+        src_ip_box, in_port,
         dst_ip, vlan, live, undo, stream_kbps, log, out_port=out_port, event=event)
     return ok, results[0]
 
@@ -920,6 +971,10 @@ def main():
                     help="existing mapping on --from to start from (displayed "
                          "index); once per --mcast, same order. --undo only "
                          "un-routes it, never clears it")
+    ap.add_argument("--reuse-idx", type=int,
+                    help="single flow, --from box: take over this idle mapping (IGMP on, "
+                         "routed nowhere) instead of adding a new slot -- for a router "
+                         "whose IGMP table is full. Put back if the run rolls back")
     ap.add_argument("--to", dest="dst_box", required=True, help="destination box")
     ap.add_argument("--out-port", type=int,
                     help="egress port on the destination box; with --to equal to "
@@ -953,6 +1008,10 @@ def main():
             ap.error("--src-idx must be given once per flow")
         for f, i in zip(flows, a.src_idx):
             f["src_idx"] = i
+    if a.reuse_idx is not None:
+        if len(flows) != 1:
+            ap.error("--reuse-idx applies to a single flow")
+        flows[0]["reuse_idx"] = a.reuse_idx
     for f in flows:
         if f.get("src_idx") is not None and "in_port" not in f and a.in_port is None:
             f["in_port"] = None                 # read from its index

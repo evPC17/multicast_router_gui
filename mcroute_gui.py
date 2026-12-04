@@ -233,7 +233,8 @@ def _batch_params(body):
             p = _params(dict(kind="multi", src_box=src, dst_box=dst, flows=[
                 dict(mcast=items[i].get("mcast"), srcip=items[i].get("srcip"),
                      in_port=items[i].get("in_port"), src_idx=items[i].get("src_idx"),
-                     out_port=items[i].get("out_port")) for i in ii], **common))
+                     out_port=items[i].get("out_port"), reuse_idx=items[i].get("reuse_idx"),
+                     reuse_mcast=items[i].get("reuse_mcast")) for i in ii], **common))
         except ValueError as exc:
             raise ValueError("%s -> %s: %s" % (src, dst, exc))
         groups.append(dict(items=ii, params=p))
@@ -289,7 +290,7 @@ def _flows(body, default_src):
         ports = {}
         if kind == "multi":
             for key, name in (("in_port", "in port"), ("out_port", "out port"),
-                              ("src_idx", "index")):
+                              ("src_idx", "index"), ("reuse_idx", "slot to take over")):
                 v = _int_or_none(f.get(key), "%s %s" % (what, name))
                 if v is not None:
                     ports[key] = v
@@ -299,6 +300,8 @@ def _flows(body, default_src):
             raise ValueError("%s is listed twice%s" % (
                 mc, " for out port %s" % key[1] if key[1] is not None else ""))
         seen.add(key)
+        if f.get("reuse_mcast"):
+            ports["reuse_mcast"] = _ip(f.get("reuse_mcast"), "%s slot's old multicast" % what)
         flows.append(dict(label=mc if kind == "multi" else None, mcast=mc,
                           srcip=_ip(f.get("srcip"), "%s source IP" % what) or default_src,
                           **ports))
@@ -322,6 +325,7 @@ def _params(body):
         in_port=_int_or_none(body.get("in_port"), "in port"),
         out_port=_int_or_none(body.get("out_port"), "out port"),
         src_idx=_int_or_none(body.get("src_idx"), "existing source index"),
+        reuse_idx=_int_or_none(body.get("reuse_idx"), "slot to take over"),
         vlan=_int_or_none(body.get("vlan"), "VLAN"),
         bitrate=_int_or_none(body.get("bitrate"), "expected bitrate") or 0,
         live=bool(body.get("live")), undo=bool(body.get("undo")),
@@ -350,6 +354,13 @@ def _params(body):
         if kind != "single":
             raise ValueError("an existing source index only applies to a single multicast")
         flows[0]["src_idx"] = p["src_idx"]
+    if p["reuse_idx"] is not None:
+        if kind != "single":
+            raise ValueError("a slot to take over is given per row for multiple streams")
+        if p["undo"]:
+            raise ValueError("a slot to take over only applies to Route")
+        flows[0]["reuse_idx"] = p["reuse_idx"]
+        flows[0]["reuse_mcast"] = _ip(body.get("reuse_mcast"), "slot's old multicast")
     return p
 
 
@@ -671,6 +682,19 @@ def history():
             routes.append(dict(file=n, stamp=stamp, kind="list" if p.get("kind") == "batch" else "route",
                                items=items))
     return jsonify(success=True, runs=routes)
+
+
+@app.route("/api/reuse")
+def reuse():
+    """GET ?box=&limit=: idle mappings on `box` that could be taken over when its
+    IGMP table is full (see Box.reuse_candidates).  Read-only."""
+    try:
+        ip = _box_arg(request.args.get("box"))
+        limit = max(1, min(100, int(request.args.get("limit", 30))))
+        r = _with_box(ip, lambda b, _: b.reuse_candidates(limit))
+        return jsonify(success=True, box=ip, **r)
+    except Exception as exc:
+        return jsonify(success=False, error=str(exc))
 
 
 @app.route("/api/source/remove", methods=["POST"])

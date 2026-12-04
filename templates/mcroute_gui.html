@@ -165,6 +165,9 @@
     .ask .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
     .ask .choices button { text-align: left; }
     .ask .choices button span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .ask .reuse-wrap { max-height: 340px; overflow: auto; }
+    .ask td button { width: auto; padding: 2px 10px; }
+    .banner button.inline { width: auto; display: inline-block; margin-left: 8px; padding: 2px 10px; }
 
     details.logbox { margin-top: 12px; }
     details.logbox summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
@@ -414,6 +417,7 @@
 const $ = id => document.getElementById(id);
 let hops = [], hopMeta = [], flowList = [], cells = [], flowFailed = [];
 let polling = null, since = 0, running = false, runLive = false, runUndo = false, stopping = false, stopped = false, cancelled = false;
+let lastBody = null, reuseOffer = null;      // the last Route-page run, and its "take over an idle slot" offer
 let topo = {boxes: []};
 
 async function api(url, body) {
@@ -871,6 +875,7 @@ function applyEvent(ev) {
             hideAsk(ev.ask);
             if (hopMeta[ev.hop]) hopMeta[ev.hop].step = 'CHECKING';
             break;
+        case 'reuse_offer': reuseOffer = ev; break;
         case 'summary': ev.flow_ok.forEach((ok, k) => { if (!ok) flowFailed[k] = true; }); break;
         case 'stopped': stopped = true; break;
         case 'cancelled': cancelled = true; break;
@@ -900,6 +905,8 @@ function finish(ok) {
             $('run-title').textContent = `${name} — ${nOk} of ${flowList.length} landed`;
             showBanner('bad', `<b>${nOk} of ${flowList.length} streams routed.</b> The failed ones were rolled back; the others stay routed.`);
         } else $('run-title').textContent = `${name} — failed`;
+        if (reuseOffer && runLive && !runUndo && lastBody)
+            $('banner').innerHTML += `<br><button class="inline" onclick="reusePick()">Take over an idle slot on ${esc(reuseOffer.ip)}…</button>`;
         $('logbox').open = true;
         return render();
     }
@@ -960,13 +967,59 @@ async function startForm(live, undo) {
                           : 'ROUTE on shared routers. Every write is diffed;\na failure rolls back what this run wrote.';
         if (!confirm(`${what}\n\n${list}\n\nPath:\n${path}`)) return;
     }
+    return launch(b, live, undo);
+}
+
+async function launch(b, live, undo) {
     $('log').innerHTML = '';
-    hideBanner();
+    hideBanner(); hideAsk();
     try { await api('/api/run', b); } catch (e) { return showBanner('bad', esc(e.message)); }
+    lastBody = JSON.parse(JSON.stringify(b)); reuseOffer = null;
     running = true; runLive = live; runUndo = undo; stopping = false; stopped = false; cancelled = false; since = 0;
     $('run-title').textContent = `${b.flows.length > 1 ? b.flows.length + ' streams' : b.flows[0].mcast} — ${live ? (undo ? 'removing' : 'routing') : 'dry run'}…`;
     sync();
     polling = setInterval(poll, 400);
+}
+
+// ---------------------------------------------------------------- take over an idle slot
+// The router's IGMP table is full (123.5: 1024 of 1024, 2026-12-04), so a new slot
+// can never join.  An existing mapping that already has IGMP on can be taken over:
+// list idle ones (routed nowhere, no traffic seen), lowest index first; the user
+// picks; the same run is started again with that slot.  Rollback puts it back.
+let reuseList = null;
+async function reusePick() {
+    const o = reuseOffer;
+    if (!o || running) return;
+    askOpen = null;
+    $('ask').innerHTML = `<h3>Idle slots on ${esc(o.ip)}</h3><div>Reading every mapping on the router (about 20 s)…</div>`;
+    $('ask').className = 'ask show'; $('ask').scrollIntoView({block: 'nearest'});
+    let r;
+    try { r = await api('/api/reuse?box=' + encodeURIComponent(o.ip) + '&limit=40'); }
+    catch (e) { $('ask').innerHTML = `<h3>Idle slots on ${esc(o.ip)}</h3><div>${esc(e.message)}</div>`; return; }
+    reuseList = r.candidates;
+    const rows = r.candidates.map((c, i) =>
+        `<tr><td>${c.idx}</td><td>${esc(c.mcast)}</td><td>${esc(c.srcip || '?')}</td><td>p${esc(c.ingress)}</td><td>${esc(c.vlan)}</td>` +
+        `<td>${c.filter === 0 ? 'include' : 'exclude'}</td><td title="${c.bw_known ? '' : 'bandwidth monitoring is off on this mapping, so 0 proves nothing; it is routed nowhere, though'}">${c.bw_known ? '0' : 'not monitored'}</td>` +
+        `<td><button onclick="reuseUse(${i})">Use</button></td></tr>`).join('');
+    $('ask').innerHTML =
+        `<h3>Take over an idle slot on ${esc(o.ip)} for ${esc(o.mcast)}</h3>` +
+        `<div>${r.igmp_on} mappings have IGMP on (the router's limit is reached), ${r.routed_nowhere} of them are routed out of no port. ` +
+        `These are the lowest-numbered of those with no traffic seen. The one you pick is overwritten with ${esc(o.mcast)} on p${esc(o.port)}; ` +
+        `if the run fails it is put back as it was. It is someone else's mapping — pick one you know is unused.</div>` +
+        (rows ? `<div class="reuse-wrap"><table><tr><th>Idx</th><th>Multicast</th><th>Source IP</th><th>In</th><th>VLAN</th><th>IGMP</th><th>Bandwidth</th><th></th></tr>${rows}</table></div>`
+              : '<div><b>No idle slot found.</b></div>') +
+        `<div class="choices"><button onclick="hideAsk()"><b>Close</b><span>Take over nothing</span></button></div>`;
+}
+
+function reuseUse(i) {
+    const o = reuseOffer, c = reuseList && reuseList[i];
+    if (!o || !c || running || !lastBody) return;
+    if (!confirm(`Take over ${o.ip} idx ${c.idx}?\n\nIt now holds ${c.mcast} from ${c.srcip} on p${c.ingress} (routed nowhere${c.bw_known ? ', 0 Kbps' : ', bandwidth not monitored'}).\n` +
+                 `It becomes ${o.mcast} on p${o.port} and the route runs again.\nIf the run fails, ${c.mcast} is put back.`)) return;
+    const b = JSON.parse(JSON.stringify(lastBody));
+    if (b.kind === 'single' || b.flows.length === 1 && b.kind !== 'multi') { b.reuse_idx = c.idx; b.reuse_mcast = c.mcast; }
+    else { const f = b.flows[o.flow ?? 0]; f.reuse_idx = c.idx; f.reuse_mcast = c.mcast; }
+    launch(b, true, false);
 }
 
 // ---------------------------------------------------------------- question from the run
@@ -1428,7 +1481,7 @@ function histToList() {
 function clearRun() {
     if (running) return;
     $('log').innerHTML = ''; $('logbox').open = false;
-    hideAsk(); hideBanner();
+    hideAsk(); hideBanner(); reuseOffer = null;
     rlist.forEach(x => { delete x.status; delete x.detail; });
     batchMode = false; batchIds = [];
     resetView([], []);
