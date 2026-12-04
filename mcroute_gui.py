@@ -917,7 +917,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5050)
+    ap.add_argument("--no-browser", action="store_true",
+                    help="as mcroute.exe, do not open the page in a browser on start")
     a = ap.parse_args()
     print("mcroute GUI on http://%s:%d" % (a.host, a.port))
+    if getattr(sys, "frozen", False) and not a.no_browser:
+        # mcroute.exe is started by double-click: open the page for the user
+        import webbrowser
+        threading.Timer(1.5, webbrowser.open, ["http://127.0.0.1:%d" % a.port]).start()
+        print("Keep this window open while you use the page; close it to stop.")
     # No reloader: a code reload mid-run would kill the worker between writes.
     app.run(host=a.host, port=a.port, debug=False, threaded=True)
