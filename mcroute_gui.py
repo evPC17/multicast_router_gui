@@ -940,8 +940,9 @@ def run_status():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     frozen = getattr(sys, "frozen", False)
-    # mcroute.exe is meant to be shared: listen on every interface, not just this PC
-    ap.add_argument("--host", default="0.0.0.0" if frozen else "127.0.0.1")
+    # Shared tool: listen on every interface so other PCs can open it
+    # (--host 127.0.0.1 keeps it to this PC).
+    ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=5050)
     ap.add_argument("--no-browser", action="store_true",
                     help="as mcroute.exe, do not open the page in a browser on start")
