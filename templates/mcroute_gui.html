@@ -167,6 +167,11 @@
     .ask .choices button span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
     .ask .reuse-wrap { max-height: 340px; overflow: auto; }
     .ask td button { width: auto; padding: 2px 10px; }
+    .busy { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 13px; display: none;
+            background: rgba(240, 180, 41, .12); border: 1px solid #f0b429; }
+    .busy.show { display: block; }
+    .busy .last { color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: 12px; margin-top: 4px;
+                  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .banner button.inline { width: auto; display: inline-block; margin-left: 8px; padding: 2px 10px; }
 
     details.logbox { margin-top: 12px; }
@@ -258,6 +263,7 @@
 
 <div class="content">
 <h2 class="page-title" id="pg-title">Route</h2>
+<div class="busy" id="busy"></div>
 <div class="banner" id="banner"></div>
 
 <div class="page" id="t-route">
@@ -416,6 +422,8 @@
 <script>
 const $ = id => document.getElementById(id);
 let hops = [], hopMeta = [], flowList = [], cells = [], flowFailed = [];
+// someone else's run (another PC): shown in the busy bar, never steered from here
+let busy = null;
 let polling = null, since = 0, running = false, runLive = false, runUndo = false, stopping = false, stopped = false, cancelled = false;
 let lastBody = null, reuseOffer = null;      // the last Route-page run, and its "take over an idle slot" offer
 let topo = {boxes: []};
@@ -658,15 +666,25 @@ function sync() {
     $('btn-dry').title = !running ? 'Read every box on the path and show what would change. Writes nothing.'
         : !runLive ? 'Stop the dry run.' : runUndo ? 'Stop at the next safe point. What is already removed stays removed.'
         : 'Stop at the next safe point and undo everything this run wrote.';
-    $('btn-go').disabled = running;
-    $('btn-rm').disabled = running;
+    const other = !!busy && !running;
+    if (other) $('btn-dry').disabled = true;
+    $('btn-go').disabled = running || other;
+    $('btn-rm').disabled = running || other;
     $('rl-dry').textContent = running ? $('btn-dry').textContent : 'Dry run list';
     $('rl-dry').disabled = $('btn-dry').disabled;
+    const wait = other ? `${busy.owner} is running a route; wait for it to finish` : '';
+    // btn-dry / rl-dry titles are set above every time; the others keep their own
+    ['btn-dry', 'btn-go', 'btn-rm', 'rl-dry', 'rl-go', 'rl-rm'].forEach(id => {
+        const el = $(id);
+        if (el.dataset.title === undefined) el.dataset.title = el.title;
+        if (other) el.title = wait;
+        else if (!id.endsWith('-dry')) el.title = el.dataset.title;
+    });
     $('rl-dry').classList.toggle('rm', running && runLive);
     $('rl-dry').title = running ? $('btn-dry').title : 'Read every box on every path; writes nothing';
-    $('rl-go').disabled = $('rl-rm').disabled = running;
+    $('rl-go').disabled = $('rl-rm').disabled = running || other;
     $('btn-clear').disabled = running;
-    $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : 'IDLE';
+    $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : other ? 'BUSY · ' + busy.owner : 'IDLE';
     $('badge').classList.toggle('live', running && runLive);
 }
 
@@ -973,7 +991,7 @@ async function startForm(live, undo) {
 async function launch(b, live, undo) {
     $('log').innerHTML = '';
     hideBanner(); hideAsk();
-    try { await api('/api/run', b); } catch (e) { return showBanner('bad', esc(e.message)); }
+    try { await api('/api/run', b); } catch (e) { watchBusy(); return showBanner('bad', esc(e.message)); }
     lastBody = JSON.parse(JSON.stringify(b)); reuseOffer = null;
     running = true; runLive = live; runUndo = undo; stopping = false; stopped = false; cancelled = false; since = 0;
     $('run-title').textContent = `${b.flows.length > 1 ? b.flows.length + ' streams' : b.flows[0].mcast} — ${live ? (undo ? 'removing' : 'routing') : 'dry run'}…`;
@@ -1590,7 +1608,7 @@ async function runList(live, undo) {
     const b = {items, live, undo, atomic: $('atomic').checked, vlan: $('vlan').value, bitrate: $('bitrate').value};
     $('log').innerHTML = '';
     hideBanner();
-    try { await api('/api/batch', b); } catch (e) { return showBanner('bad', esc(e.message)); }
+    try { await api('/api/batch', b); } catch (e) { watchBusy(); return showBanner('bad', esc(e.message)); }
     batchMode = true; batchIds = items.map(i => i.id);
     showTab('list');
     rlist.forEach(x => { if (batchIds.includes(x.id)) { x.status = 'queued'; x.detail = ''; } });
@@ -1661,11 +1679,51 @@ function logLine(text, cls) {
 function showBanner(kind, html) { $('banner').className = 'banner show ' + kind; $('banner').innerHTML = html; $('banner').dataset.pg = page; }
 function hideBanner() { $('banner').className = 'banner'; $('banner').dataset.unreach = ''; }
 
+// ---------------------------------------------------------------- another PC's run
+// One run at a time for everyone (two runs would trip each other's crosspoint
+// diff).  While another PC's run is going this page shows who / what / since
+// when, and its Route buttons are off; only that PC can cancel or answer it.
+function runWhat(p) {
+    if (!p) return 'a run';
+    const items = p.kind === 'batch' ? (p.items || []) : (p.flows || []);
+    const first = p.kind === 'batch' ? items[0] : p;
+    const what = items.length === 1 ? (first && first.mcast) || '1 stream' : `${items.length} streams`;
+    const mode = !p.live ? 'dry run of' : p.undo ? 'removing' : 'routing';
+    const path = first && first.src_box ? ` ${short(first.src_box)} → ${short(first.dst_box)}` : '';
+    return `${mode} ${what}${path}${p.kind === 'batch' && (p.groups || []).length > 1 ? ` (${p.groups.length} groups)` : ''}`;
+}
+function drawBusy() {
+    const el = $('busy');
+    if (!busy) { el.className = 'busy'; el.innerHTML = ''; return; }
+    const t = busy.started ? new Date(busy.started * 1000) : null;
+    const since = t ? ` since ${t.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} (${Math.max(0, Math.round((Date.now() - t) / 60000))} min)` : '';
+    el.innerHTML = `<b>Busy:</b> ${esc(busy.owner || 'another PC')} is ${esc(runWhat(busy.params))}${esc(since)}. ` +
+                   `You can route once it finishes; reading ports, discovery and sources still works.` +
+                   (busy.last ? `<div class="last">${esc(busy.last)}</div>` : '');
+    el.className = 'busy show';
+}
+async function watchBusy() {
+    if (running) return;
+    let r;
+    try { r = await api('/api/run?since=1000000000'); } catch (e) { return; }
+    const was = busy;
+    if (r.running && !r.mine) busy = r;
+    else if (r.running && r.mine) { busy = null; drawBusy(); return resume(); }   // ours, from another tab
+    else busy = null;
+    drawBusy();
+    if (!!was !== !!busy) {
+        sync();
+        if (was && !busy) showBanner('plan', `${esc(was.owner || 'The other')}'s run finished. You can route now.`);
+    }
+}
+
 // a run already going (page reloaded mid-route) is picked back up
 async function resume() {
     try {
         const r = await api('/api/run?since=0');
         if (!r.params || !r.running) return;
+        if (!r.mine) { busy = r; drawBusy(); sync(); return; }   // another PC's run: show, don't steer
+        busy = null; drawBusy();
         const p = r.params;
         if (p.kind === 'batch') {
             batchMode = true; batchIds = (p.items || []).map(i => i.id);
@@ -1729,6 +1787,7 @@ async function init() {
     prefetch();
     await resume();
     if (!running) previewPath();
+    setInterval(watchBusy, 3000);
 }
 init();
 </script>

@@ -56,6 +56,30 @@ def _add(kind, **data):
             pass
 
 
+def _client():
+    """Who is asking: the PC's address.  Good enough on the lab network to tell
+    people apart; there are no user accounts."""
+    return request.remote_addr or "?"
+
+
+def _busy_error():
+    """409 body for a second person who tries to start a run."""
+    who, t0 = JOB.get("owner") or "someone", JOB.get("started")
+    when = time.strftime(" at %H:%M", time.localtime(t0)) if t0 else ""
+    return jsonify(success=False, error="a run is already in progress (started by %s%s); "
+                   "wait for it to finish" % (who, when), owner=who), 409
+
+
+def _not_owner():
+    """403 when someone other than the run's owner tries to steer it, else None.
+    Called with _lock held."""
+    owner = JOB.get("owner")
+    if owner and owner != _client():
+        return jsonify(success=False, error="only %s, who started this run, can stop it "
+                       "or answer its questions" % owner), 403
+    return None
+
+
 class StopRun(BaseException):
     """Raised from the log/event callbacks when the user stops a dry run.
     BaseException so the engine's `except Exception` handlers don't swallow it."""
@@ -826,7 +850,7 @@ def run():
         return jsonify(success=False, error=str(exc)), 400
     with _lock:
         if JOB["running"]:
-            return jsonify(success=False, error="a run is already in progress"), 409
+            return _busy_error()
         os.makedirs(RUNS_DIR, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         kind = ("undo" if p["undo"] else "route") + ("_live" if p["live"] else "_dry")
@@ -834,12 +858,13 @@ def run():
                 if p["kind"] == "multi" else p["mcast"])
         logfile = os.path.join(RUNS_DIR, "%s_%s_%s.jsonl" % (stamp, name, kind))
         JOB.update(id=JOB["id"] + 1, running=True, ok=None, events=[], params=p,
-                   logfile=logfile, stop=False, cancel=False)
+                   logfile=logfile, stop=False, cancel=False,
+                   owner=_client(), started=time.time())
         job_id = JOB["id"]
     try:
         # nested, not **p: p has its own "kind" (single / multi), which would
         # collide with the event kind
-        _add("params", params=p)
+        _add("params", params=p, client=JOB["owner"])
         threading.Thread(target=_worker, args=(p,), daemon=True).start()
     except Exception:
         # never leave the server believing a run is in progress when none is
@@ -856,6 +881,9 @@ def stop():
     with _lock:
         if not JOB["running"]:
             return jsonify(success=False, error="no run in progress"), 409
+        refused = _not_owner()
+        if refused:
+            return refused
         if JOB["params"]["live"]:
             return jsonify(success=False, error="a live run cannot be stopped"), 409
         JOB["stop"] = True
@@ -874,16 +902,17 @@ def batch():
         return jsonify(success=False, error=str(exc)), 400
     with _lock:
         if JOB["running"]:
-            return jsonify(success=False, error="a run is already in progress"), 409
+            return _busy_error()
         os.makedirs(RUNS_DIR, exist_ok=True)
         kind = ("undo" if P["undo"] else "route") + ("_live" if P["live"] else "_dry")
         logfile = os.path.join(RUNS_DIR, "%s_list_%d-streams_%s.jsonl" % (
             time.strftime("%Y%m%d_%H%M%S"), len(P["items"]), kind))
         JOB.update(id=JOB["id"] + 1, running=True, ok=None, events=[], params=P,
-                   logfile=logfile, stop=False, cancel=False)
+                   logfile=logfile, stop=False, cancel=False,
+                   owner=_client(), started=time.time())
         job_id = JOB["id"]
     try:
-        _add("params", params=P)
+        _add("params", params=P, client=JOB["owner"])
         threading.Thread(target=_batch_worker, args=(P,), daemon=True).start()
     except Exception:
         with _lock:
@@ -902,6 +931,9 @@ def cancel():
     with _lock:
         if not JOB["running"]:
             return jsonify(success=False, error="no run in progress"), 409
+        refused = _not_owner()
+        if refused:
+            return refused
         if JOB["params"]["live"]:
             JOB["cancel"] = True
         else:
@@ -921,6 +953,9 @@ def answer():
     if choice not in CHOICES:
         return jsonify(success=False, error="choice must be one of %s" % ", ".join(CHOICES)), 400
     with _lock:
+        refused = _not_owner()
+        if refused:
+            return refused
         if not JOB.get("answered") or body.get("ask") != JOB.get("ask_seq"):
             return jsonify(success=False, error="no question is waiting"), 409
         JOB["answer"] = choice
@@ -932,8 +967,14 @@ def answer():
 def run_status():
     since = int(request.args.get("since", 0))
     with _lock:
+        owner = JOB.get("owner")
+        # the latest log line, for the "busy" bar other people see
+        last = next((e["line"] for e in reversed(JOB["events"][-200:])
+                     if e["kind"] == "log" and e.get("line", "").strip()), "")
         return jsonify(success=True, id=JOB["id"], running=JOB["running"],
                        ok=JOB["ok"], params=JOB["params"],
+                       owner=owner, started=JOB.get("started"),
+                       mine=not owner or owner == _client(), last=last.strip(),
                        events=JOB["events"][since:])
 
 
