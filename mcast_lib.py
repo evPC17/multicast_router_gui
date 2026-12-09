@@ -9,14 +9,20 @@ Verified against hardware 2026-09-24; see
 ~/.claude/skills/evertz-lab/references/multicast-routing-tool.md
 """
 import base64
+import copy
 import json
 import re
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
 TIMEOUT = 30
 RPC_RETRIES = 3
+
+# Background slot-table reads for the later hops of a path (Box.prefetch_slots).
+_PREFETCH = ThreadPoolExecutor(max_workers=8, thread_name_prefix="slots")
 # g3 Filter Mode values, as read on 123.5: 0 = IGMPv3 Include (what the web UI's
 # manual Add writes), 2 = Off (IGMP disabled; the default for API-created slots).
 FILTER_INCLUDE = 0
@@ -37,6 +43,10 @@ VARIDS = {
         speed="251", link="252", rx="32", tx="33", label="303",
         count="46", max_sources=2048,
         speed_unit_kbps=True, link_up_value=0,
+        # params per GET request.  MEASURED 2026-12-09 on 123.5: cost is ~4 ms
+        # per param whatever the batching (256: 1.2 s, 2048 in one: 8.0 s) and
+        # parallel requests gain nothing -- the box is CPU-bound -- so keep 256.
+        batch=256,
     ),
     "exe": dict(
         mcast="950", ingress="52", filtermode=None, srcip="54",
@@ -45,6 +55,10 @@ VARIDS = {
         speed="920", link="921", rx="932", tx="933", label="344",
         count="946", max_sources=8192,
         speed_unit_kbps=False, link_up_value=0,
+        # MEASURED 2026-12-09 on 154.39: 256 per request 0.16 s, 1024 in one
+        # 0.61 s, 2048 in one 1.15 s (all returned) -- per-request overhead
+        # dominates, so fewer, bigger requests.
+        batch=1024,
     ),
 }
 
@@ -146,8 +160,9 @@ class Box:
     def get(self, ids):
         ids = list(ids)
         out = {}
-        for i in range(0, len(ids), 256):
-            res = self.rpc("get", [{"id": a, "type": b} for a, b in ids[i:i + 256]])
+        n = self.v.get("batch", 256)
+        for i in range(0, len(ids), n):
+            res = self.rpc("get", [{"id": a, "type": b} for a, b in ids[i:i + n]])
             for p in res["result"]["parameters"]:
                 out[p["id"]] = p.get("value", None)
         return out
@@ -332,15 +347,33 @@ class Box:
         reading every slot: 8 requests on g3 (2048), 32 on exe (8192).  Read once
         per Box and kept current by add_source / clear_source, so a group of N
         flows plus the free-slot search costs one read, not N + 1."""
+        fut = self.__dict__.pop("_slots_fut", None)
+        if fut is not None and self._slots is None:
+            try:
+                self._slots = fut.result()
+            except Exception:
+                pass                        # read it here instead; errors surface then
         if self._slots is None:
-            v, slots = self.v, {}
-            for start in range(0, v["max_sources"], 256):
-                got = self.get([("%s.%d@s" % (v["mcast"], i), "string")
-                                for i in range(start, start + 256)])
-                for i in range(start, start + 256):
-                    slots[i + 1] = got.get("%s.%d@s" % (v["mcast"], i))
-            self._slots = slots
+            self._slots = self._read_slots()
         return self._slots
+
+    def _read_slots(self):
+        v = self.v
+        got = self.get([("%s.%d@s" % (v["mcast"], i), "string") for i in range(v["max_sources"])])
+        return {i + 1: got.get("%s.%d@s" % (v["mcast"], i)) for i in range(v["max_sources"])}
+
+    def prefetch_slots(self):
+        """Start reading the slot table in the background; slot_table() waits for
+        it instead of reading again.  For the later hops of a path: their tables
+        (8 s on a g3, 5 s on an exe box) are read while earlier hops route.  Uses
+        its own HTTP session, so it never shares one with the caller's thread."""
+        if self._slots is not None or "_slots_fut" in self.__dict__:
+            return
+        clone = copy.copy(self)
+        clone.__dict__.pop("_port_vlans", None)
+        clone.s = requests.Session()
+        clone.s.cookies.update(self.s.cookies)
+        self._slots_fut = _PREFETCH.submit(clone._read_slots)
 
     def slot_mcasts(self, display_idxs):
         """{idx: multicast} for a few slots -- one batched read, or the cache."""
@@ -376,23 +409,19 @@ class Box:
         is missing from discovery. MEASURED 2026-10-01: VLAN 0 on 123.5 (1362 of
         1427 sources, and all 44 on port 1), 123.6 (425/472) and 192.179
         (1341/1350); a mapping written with VLAN 1 on 123.5 port 1 passed nothing."""
-        from collections import Counter
         cache = self.__dict__.setdefault("_port_vlans", {})
         if ui_port in cache:            # a group asks once per flow; scan once
             return cache[ui_port]
+        # Only the slots in use, and the VLAN only of those on this port.  It used
+        # to read address + port + VLAN of every slot: 24.6 s on 123.5 and 25.4 s
+        # on 154.39 (2026-12-09).  The address column is usually cached already
+        # (find_sources read it on this hop).
         v = self.v
-        out = Counter()
-        for start in range(0, v["max_sources"], 256):
-            ids = []
-            for i in range(start, start + 256):
-                ids += [("%s.%d@s" % (v["mcast"], i), "string"),
-                        ("%s.%d@i" % (v["ingress"], i), "integer"),
-                        ("%s.%d@i" % (v["vlan"], i), "integer")]
-            got = self.get(ids)
-            for i in range(start, start + 256):
-                if got.get("%s.%d@s" % (v["mcast"], i)) and \
-                        got.get("%s.%d@i" % (v["ingress"], i)) == ui_port:
-                    out[got.get("%s.%d@i" % (v["vlan"], i))] += 1
+        used = [i for i, m in self.slot_table().items() if m]
+        ing = self._read_col(v["ingress"], used)
+        here = [i for i in used if ing[i] == ui_port]
+        vl = self._read_col(v["vlan"], here) if here else {}
+        out = Counter(vl[i] for i in here)
         cache[ui_port] = out
         return out
 
@@ -409,8 +438,16 @@ class Box:
                 return idx
         raise DeviceError("%s: no free source slot" % self.ip)
 
-    def source_info(self, display_idx):
-        i, v = display_idx - 1, self.v
+    def source_infos(self, display_idxs):
+        """{idx: source_info(idx)} for several slots in one batched read."""
+        idxs = list(dict.fromkeys(display_idxs))
+        if not idxs:
+            return {}
+        r = self.get([k for d in idxs for k in self._info_ids(d - 1)])
+        return {d: self._info(d, r) for d in idxs}
+
+    def _info_ids(self, i):
+        v = self.v
         ids = [("%s.%d@s" % (v["mcast"], i), "string"),
                ("%s.%d@s" % (v["srcip"], i), "string"),
                ("%s.%d@i" % (v["ingress"], i), "integer"),
@@ -419,7 +456,13 @@ class Box:
                ("%s.%d@i" % (v["bw"], i), "integer")]
         if v["filtermode"]:
             ids.append(("%s.%d@i" % (v["filtermode"], i), "integer"))
-        r = self.get(ids)
+        return ids
+
+    def source_info(self, display_idx):
+        return self._info(display_idx, self.get(self._info_ids(display_idx - 1)))
+
+    def _info(self, display_idx, r):
+        i, v = display_idx - 1, self.v
         return dict(idx=display_idx,
                     mcast=r.get("%s.%d@s" % (v["mcast"], i)),
                     srcip=r.get("%s.%d@s" % (v["srcip"], i)),
@@ -524,15 +567,21 @@ class Box:
         fm = self._read_col(v["filtermode"], used)
         on = [i for i in used if fm[i] in (0, 1)]
         routed = self.routed_anywhere()
-        out = []
-        for i in [i for i in on if i not in routed]:
+        out, idle = [], [i for i in on if i not in routed]
+        # details in batches (one request per 40), not two requests per slot
+        for start in range(0, len(idle), 40):
             if len(out) >= limit:
                 break
-            s = self.source_info(i)
-            mon = self.get1("%s.%d" % (v["bwmon"], i - 1)) if v["bwmon"] else None
-            if s["bw_kbps"] or s["filter"] not in (0, 1):
-                continue
-            out.append(dict(s, bw_known=mon == 2))
+            chunk = idle[start:start + 40]
+            info = self.source_infos(chunk)
+            mon = self._read_col(v["bwmon"], chunk) if v["bwmon"] else {}
+            for i in chunk:
+                s = info[i]
+                if len(out) >= limit:
+                    break
+                if s["bw_kbps"] or s["filter"] not in (0, 1):
+                    continue
+                out.append(dict(s, bw_known=mon.get(i) == 2))
         return dict(candidates=out, igmp_on=len(on), slots_used=len(used),
                     routed_nowhere=len([i for i in on if i not in routed]))
 

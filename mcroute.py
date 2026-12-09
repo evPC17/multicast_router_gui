@@ -230,6 +230,13 @@ def preflight(box, ports, stream_kbps, log, egress=None):
     return problems
 
 
+def _infos(box, idxs):
+    """{idx: source_info} for several slots -- one batched read where the box can."""
+    if hasattr(box, "source_infos"):
+        return box.source_infos(idxs)
+    return {i: box.source_info(i) for i in idxs}
+
+
 def describe_mapping(si):
     s = "idx %s  port %s  src %s  vlan %s" % (si["idx"], si["ingress"], si["srcip"], si["vlan"])
     if si.get("filter") is not None:
@@ -438,6 +445,13 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
     cur = 0
     try:
         connect_all(hops, boxes, log, emit)
+        # The later hops' slot tables (needed to find or add a mapping that
+        # discovery doesn't name) are read in the background while earlier hops
+        # route, instead of one after another.  Not the first box: it is used
+        # straight away.
+        for ip in dict.fromkeys(h[0] for h in hops[1:]):
+            if ip != hops[0][0] and ip in boxes and hasattr(boxes[ip], "prefetch_slots"):
+                boxes[ip].prefetch_slots()
         for n, (ip, hop_in, hop_out) in enumerate(hops):
             if not alive:
                 break
@@ -496,7 +510,7 @@ def route_group(topo, flows, src_ip_box, in_port, dst_ip, vlan, live, undo,
                                 L("    found via discovery on port %s: idx %s" % (ingress, idx))
                                 break
                         if idx is None:
-                            copies = {i: box.source_info(i) for i in box.find_sources(mc)}
+                            copies = _infos(box, box.find_sources(mc))
                             here = sorted(i for i, s in copies.items() if s["ingress"] == ingress)
                             # Same address and port from another sender is another
                             # stream: a mapping passes traffic only if its source IP
