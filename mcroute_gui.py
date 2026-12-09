@@ -568,19 +568,51 @@ def discovery():
         return jsonify(success=False, error=str(exc))
 
 
-def _find_sources(ip, q, peers):
+def _parse_idxs(q):
+    """ "1320", "1320-1330", "1320, 1325, 1400-1402" -> sorted displayed indexes."""
+    out = set()
+    for part in q.replace(" ", "").split(","):
+        if not part:
+            continue
+        a, _, b = part.partition("-")
+        if not a.isdigit() or (b and not b.isdigit()):
+            raise ValueError("index search: use numbers, ranges and commas, e.g. 1320 or 1320-1330, 1400")
+        lo, hi = int(a), int(b or a)
+        if lo < 1 or hi < lo:
+            raise ValueError("index search: %s is not a valid index or range (indexes start at 1)" % part)
+        out.update(range(lo, hi + 1))
+        if len(out) > MAX_SRC_HITS:
+            raise ValueError("index search: at most %d indexes at a time" % MAX_SRC_HITS)
+    if not out:
+        raise ValueError("type an index, a range or a list, e.g. 1320 or 1320-1330")
+    return sorted(out)
+
+
+def _find_sources(ip, q, peers, idxs=None):
     """Every source mapping on one box whose multicast matches q (a full address
-    = exact, else a substring such as "239.16.242."), with its source IP, ingress
-    port, VLAN, detected bandwidth and every port it is routed out of.  Read-only:
-    the slot table (fresh, 8-32 batched GETs), one batched read of the matches and
-    one crosspoint read (the whole box on both families)."""
+    = exact, else a substring such as "239.16.242."), or -- with idxs -- the
+    mappings at those displayed indexes (empty ones listed as empty), with its
+    source IP, ingress port, VLAN, detected bandwidth and every port it is routed
+    out of.  Read-only: the slot table (fresh, 8-32 batched GETs; by index just
+    the asked slots), one batched read of the matches and one crosspoint read
+    (the whole box on both families)."""
     try:
         def read(b, ports):
-            b._slots = None                  # pooled box: never search a stale table
-            full = q.count(".") == 3 and all(q.split("."))   # "239.16.242." is a prefix
-            hits = sorted(i for i, m in b.slot_table().items()
-                          if m and (m == q if full else q in m))[:MAX_SRC_HITS]
-            v, rows = b.v, []
+            v, rows, empty = b.v, [], []
+            if idxs is not None:
+                ok = [i for i in idxs if i <= v["max_sources"]]
+                # just the asked slots, not the whole table
+                r = b.get([("%s.%d@s" % (v["mcast"], i - 1), "string") for i in ok])
+                slots = {i: (r.get("%s.%d@s" % (v["mcast"], i - 1)) or "").strip() for i in ok}
+                empty = [i for i in ok if not slots[i]]
+                hits = [i for i in ok if slots[i]]
+            else:
+                b._slots = None              # pooled box: never search a stale table
+                full = q.count(".") == 3 and all(q.split("."))   # "239.16.242." is a prefix
+                table = b.slot_table()
+                hits = sorted(i for i, m in table.items()
+                              if m and (m == q if full else q in m))[:MAX_SRC_HITS]
+                slots = {i: table[i] for i in hits}
             if hits:
                 keys = lambda i: [("%s.%d@s" % (v["srcip"], i - 1), "string"),
                                   ("%s.%d@i" % (v["ingress"], i - 1), "integer"),
@@ -589,24 +621,26 @@ def _find_sources(ip, q, peers):
                 r = b.get([k for i in hits for k in keys(i)])
                 state = b.crosspoints(1).get("state", {})
                 out = {}
-                for port, idxs in state.items():
-                    for i in idxs:
+                for port, ins in state.items():
+                    for i in ins:
                         out.setdefault(str(i), []).append(int(port))
                 for i in hits:
                     k = keys(i)
-                    rows.append(dict(idx=i, mcast=b._slots[i], srcip=r.get(k[0][0]),
+                    rows.append(dict(idx=i, mcast=slots[i], srcip=r.get(k[0][0]),
                                      ingress=r.get(k[1][0]), vlan=r.get(k[2][0]),
                                      bw_kbps=r.get(k[3][0]) or 0,
                                      routed=sorted(out.get(str(i), []))))
             used = sorted({x["ingress"] for x in rows if x["ingress"]} |
                           {p for x in rows for p in x["routed"]})
             labels = b.port_labels(used) if used else {}
-            return b.model, rows, {p: dict(label=labels.get(p, ""), peer=peers.get(p, "")) for p in used}
-        model, rows, pinfo = _with_box(ip, read)
-        return dict(ip=ip, model=model, error=None, sources=rows,
-                    ports={str(p): x for p, x in pinfo.items()}, truncated=len(rows) >= MAX_SRC_HITS)
+            return (b.model, rows, {p: dict(label=labels.get(p, ""), peer=peers.get(p, "")) for p in used},
+                    empty, v["max_sources"])
+        model, rows, pinfo, empty, mx = _with_box(ip, read)
+        return dict(ip=ip, model=model, error=None, sources=rows, empty=empty, max_sources=mx,
+                    ports={str(p): x for p, x in pinfo.items()},
+                    truncated=idxs is None and len(rows) >= MAX_SRC_HITS)
     except Exception as exc:
-        return dict(ip=ip, model="", error=str(exc), sources=[], ports={}, truncated=False)
+        return dict(ip=ip, model="", error=str(exc), sources=[], empty=[], ports={}, truncated=False)
 
 
 MAX_SRC_HITS = 400
@@ -615,10 +649,18 @@ MAX_SRC_HITS = 400
 @app.route("/api/sources")
 def sources():
     """?box=<ip>|*&q=<multicast or part of one>: matching source mappings and where
-    each is routed, on one box or every box in parallel.  Read-only."""
+    each is routed, on one box or every box in parallel.  &by=idx: q is displayed
+    indexes instead ("1320", "1320-1330", "1320,1400").  Read-only."""
     t = Topology()
     q = (request.args.get("q") or "").strip()
-    if len(q) < 3 or not all(c.isdigit() or c == "." for c in q):
+    by_idx = request.args.get("by") == "idx"
+    idxs = None
+    if by_idx:
+        try:
+            idxs = _parse_idxs(q)
+        except ValueError as exc:
+            return jsonify(success=False, error=str(exc))
+    elif len(q) < 3 or not all(c.isdigit() or c == "." for c in q):
         return jsonify(success=False, error="type a multicast address, or at least 3 characters of one (e.g. 239.16.242.)")
     box = (request.args.get("box") or "").strip()
     if box and box != "*" and box not in t.boxes:
@@ -626,8 +668,8 @@ def sources():
     ips = [box] if box and box != "*" else sorted(t.boxes)
     peers = _peers()
     with ThreadPoolExecutor(max_workers=len(ips)) as ex:
-        res = list(ex.map(lambda ip: _find_sources(ip, q, peers.get(ip, {})), ips))
-    return jsonify(success=True, q=q, t=time.time(), boxes=res)
+        res = list(ex.map(lambda ip: _find_sources(ip, q, peers.get(ip, {}), idxs), ips))
+    return jsonify(success=True, q=q, by="idx" if by_idx else "mcast", t=time.time(), boxes=res)
 
 
 def _run_items(path):

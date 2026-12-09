@@ -370,9 +370,11 @@
 
 <div class="page" id="t-src">
         <div class="card">
-            <h3 class="sec">Sources by multicast</h3>
+            <h3 class="sec">Sources by multicast or index</h3>
             <div class="pv-head">
                 <select id="fs-box"><option value="*">All routers</option></select>
+                <select id="fs-by" onchange="fsBy()" title="Search by multicast address, or by source index (idx)" style="width:auto">
+                    <option value="mcast">Multicast</option><option value="idx">Index</option></select>
                 <input id="fs-q" placeholder="multicast, or part of one: 239.16.242.2 / 239.16.242." autocomplete="off"
                        onkeydown="if(event.key==='Enter')findSrc()">
                 <button onclick="findSrc()">Search</button>
@@ -1351,14 +1353,19 @@ function rlLoad() {
 // Multicast -> every mapping of it on one router (or all): idx, source, ingress
 // port, VLAN, bandwidth and the ports it is routed out of.  Read-only.
 let fs = null;
+function fsBy() {
+    $('fs-q').placeholder = $('fs-by').value === 'idx' ? 'index, range or list: 1320 / 1320-1330 / 1320, 1400'
+                                                       : 'multicast, or part of one: 239.16.242.2 / 239.16.242.';
+    $('fs-q').focus();
+}
 async function findSrc() {
-    const q = $('fs-q').value.trim(), box = $('fs-box').value;
+    const q = $('fs-q').value.trim(), box = $('fs-box').value, by = $('fs-by').value;
     if (!q) return $('fs-q').focus();
     $('fs-meta').textContent = `Reading the source tables of ${box === '*' ? 'every router' : box}…`;
     $('fs-wrap').style.display = 'none';
     try {
-        const r = await api(`/api/sources?box=${encodeURIComponent(box)}&q=${encodeURIComponent(q)}`);
-        if ($('fs-q').value.trim() !== q || $('fs-box').value !== box) return;
+        const r = await api(`/api/sources?box=${encodeURIComponent(box)}&by=${by}&q=${encodeURIComponent(q)}`);
+        if ($('fs-q').value.trim() !== q || $('fs-box').value !== box || $('fs-by').value !== by) return;
         fs = r; drawSrc();
     } catch (e) { fs = null; $('fs-meta').innerHTML = `<span class="d">${esc(e.message)}</span>`; }
 }
@@ -1371,14 +1378,25 @@ function drawSrc() {
     if (!fs) return;
     const rows = [], bad = fs.boxes.filter(b => b.error);
     fs.boxes.forEach(b => b.sources.forEach(s => rows.push({b, s})));
-    const boxes = new Set(rows.map(r => r.b.ip)).size, routed = rows.filter(r => r.s.routed.length).length;
-    $('fs-meta').innerHTML = `<b>${rows.length}</b> mapping${rows.length === 1 ? '' : 's'} of ${esc(fs.q)} on ${boxes} router${boxes === 1 ? '' : 's'}` +
+    const byIdx = fs.by === 'idx';
+    // by index: list the asked slots that are empty too, so "nothing there" is visible
+    if (byIdx) fs.boxes.forEach(b => (b.empty || []).forEach(i => rows.push({b, s: {idx: i, empty: true}})));
+    if (byIdx) rows.sort((x, y) => x.b.ip.localeCompare(y.b.ip, undefined, {numeric: true}) || x.s.idx - y.s.idx);
+    const used = rows.filter(r => !r.s.empty);
+    const boxes = new Set(used.map(r => r.b.ip)).size, routed = used.filter(r => r.s.routed.length).length;
+    $('fs-meta').innerHTML = `<b>${used.length}</b> mapping${used.length === 1 ? '' : 's'} ${byIdx ? 'at idx' : 'of'} ${esc(fs.q)} on ${boxes} router${boxes === 1 ? '' : 's'}` +
+        (byIdx && rows.length > used.length ? ` · ${rows.length - used.length} empty` : '') +
         ` · ${routed} routed somewhere · read ${new Date(fs.t * 1000).toLocaleTimeString()}` +
         (fs.boxes.some(b => b.truncated) ? ' · <span class="d">first 400 per router only, narrow the search</span>' : '') +
         (bad.length ? ` · <span class="d">no answer: ${bad.map(b => `${esc(b.ip)} (${esc(b.error)})`).join(', ')}</span>` : '');
     let t = `<tr><th>Router</th><th>Idx</th><th>Multicast</th><th>Source IP</th><th>In port</th><th>VLAN</th>` +
             `<th style="text-align:right" title="Detected bandwidth; 0 can also mean monitoring is off on that mapping">BW</th><th>Routed out</th><th></th></tr>`;
     rows.forEach(({b, s}) => {
+        if (s.empty) {
+            t += `<tr><td class="box" title="${esc(b.model)}">${esc(b.ip)}</td><td>${s.idx}</td>` +
+                 `<td colspan="7" style="color:var(--muted)">empty (no mapping)</td></tr>`;
+            return;
+        }
         t += `<tr><td class="box" title="${esc(b.model)}">${esc(b.ip)}</td><td>${s.idx}</td><td>${esc(s.mcast)}</td><td>${esc(s.srcip || '')}</td>` +
              `<td>${s.ingress ? fsPort(b, s.ingress) : '—'}</td><td>${s.vlan ?? ''}</td><td class="num">${fmtLoad(s.bw_kbps)}</td>` +
              `<td>${s.routed.length ? s.routed.map(p => fsPort(b, p)).join('<br>') : '<span style="color:var(--muted)">not routed</span>'}</td>` +
