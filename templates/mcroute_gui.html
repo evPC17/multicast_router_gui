@@ -674,7 +674,8 @@ function sync() {
     $('btn-rm').disabled = running || other;
     $('rl-dry').textContent = running ? $('btn-dry').textContent : 'Dry run list';
     $('rl-dry').disabled = $('btn-dry').disabled;
-    const wait = other ? `${busy.owner} is running a route; wait for it to finish` : '';
+    const upd = other && busy.updating && !busy.running;
+    const wait = upd ? 'the app is restarting with an update; wait a minute' : other ? `${busy.owner} is running a route; wait for it to finish` : '';
     // btn-dry / rl-dry titles are set above every time; the others keep their own
     ['btn-dry', 'btn-go', 'btn-rm', 'rl-dry', 'rl-go', 'rl-rm'].forEach(id => {
         const el = $(id);
@@ -686,7 +687,7 @@ function sync() {
     $('rl-dry').title = running ? $('btn-dry').title : 'Read every box on every path; writes nothing';
     $('rl-go').disabled = $('rl-rm').disabled = running || other;
     $('btn-clear').disabled = running;
-    $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : other ? 'BUSY · ' + busy.owner : 'IDLE';
+    $('badge').textContent = running ? (runLive ? (runUndo ? 'LIVE · REMOVING' : 'LIVE · ROUTING') : 'DRY RUN') : upd ? 'UPDATING' : other ? 'BUSY · ' + busy.owner : 'IDLE';
     $('badge').classList.toggle('live', running && runLive);
 }
 
@@ -1713,10 +1714,15 @@ function runWhat(p) {
 function drawBusy() {
     const el = $('busy');
     if (!busy) { el.className = 'busy'; el.innerHTML = ''; return; }
+    if (busy.updating && !busy.running) {
+        el.innerHTML = `<b>Updating:</b> the app is restarting with a new version. Routing is paused for about a minute; this page reconnects by itself.`;
+        el.className = 'busy show'; return;
+    }
     const t = busy.started ? new Date(busy.started * 1000) : null;
     const since = t ? ` since ${t.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} (${Math.max(0, Math.round((Date.now() - t) / 60000))} min)` : '';
     el.innerHTML = `<b>Busy:</b> ${esc(busy.owner || 'another PC')} is ${esc(runWhat(busy.params))}${esc(since)}. ` +
                    `You can route once it finishes; reading ports, discovery and sources still works.` +
+                   (busy.updating ? ` An update is waiting for this run to finish, then the app restarts.` : '') +
                    (busy.last ? `<div class="last">${esc(busy.last)}</div>` : '');
     el.className = 'busy show';
 }
@@ -1727,11 +1733,12 @@ async function watchBusy() {
     const was = busy;
     if (r.running && !r.mine) busy = r;
     else if (r.running && r.mine) { busy = null; drawBusy(); return resume(); }   // ours, from another tab
-    else busy = null;
+    else busy = r.updating ? r : null;
     drawBusy();
     if (!!was !== !!busy) {
         sync();
-        if (was && !busy) showBanner('plan', `${esc(was.owner || 'The other')}'s run finished. You can route now.`);
+        if (was && !busy) showBanner('plan', was.updating && !was.running ? 'The app is back. You can route now.'
+                                                 : `${esc(was.owner || 'The other')}'s run finished. You can route now.`);
     }
 }
 

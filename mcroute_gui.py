@@ -13,6 +13,7 @@ Listens on 127.0.0.1 only: it writes to shared routers, so it is not offered to
 the rest of the network unless --host says so.
 """
 import argparse
+import functools
 import ipaddress
 import json
 import os
@@ -33,6 +34,11 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True      # page edits show without a rest
 
 _lock = threading.Lock()
 JOB = {"id": 0, "running": False, "ok": None, "events": [], "params": None}
+# Update in progress (update_mcroute.ps1): no new runs or writes start, so the app
+# can be stopped once the run in progress and any one-off writes have finished.
+# Stopping mid-run would leave half a route on shared boxes.
+DRAIN = {"on": False, "since": None}
+WRITES = {"n": 0}                       # one-off writes (remove, port speed / label) in flight
 
 
 # Built as mcroute.exe (PyInstaller) the code unpacks to a temp dir on every start,
@@ -68,6 +74,36 @@ def _busy_error():
     when = time.strftime(" at %H:%M", time.localtime(t0)) if t0 else ""
     return jsonify(success=False, error="a run is already in progress (started by %s%s); "
                    "wait for it to finish" % (who, when), owner=who), 409
+
+
+def _draining():
+    """503 body while an update is waiting to restart the app, else None.
+    Called with _lock held."""
+    if DRAIN["on"]:
+        return jsonify(success=False, error="the app is being updated and restarts in "
+                       "a moment -- nothing new can start until then; try again in a "
+                       "minute", updating=True), 503
+    return None
+
+
+def _one_off_write(fn):
+    """Wrap a POST handler that writes to a box outside a run: refused while an
+    update is draining, and counted so the update waits for it to finish."""
+    @functools.wraps(fn)
+    def wrapped(*a, **kw):
+        if request.method != "POST":
+            return fn(*a, **kw)
+        with _lock:
+            refused = _draining()
+            if refused:
+                return refused
+            WRITES["n"] += 1
+        try:
+            return fn(*a, **kw)
+        finally:
+            with _lock:
+                WRITES["n"] -= 1
+    return wrapped
 
 
 def _not_owner():
@@ -764,6 +800,7 @@ def reuse():
 
 
 @app.route("/api/source/remove", methods=["POST"])
+@_one_off_write
 def source_remove():
     """POST {box, idx, mcast, live_ok}: delete one source mapping.  Shared
     equipment, so: refused while a route run is going; the slot must still hold
@@ -827,6 +864,7 @@ def _audit(kind, ip, port, rec, tag=None):
 
 
 @app.route("/api/portspeed", methods=["GET", "POST"])
+@_one_off_write
 def portspeed():
     """GET: one port's configured speed and its options.  POST {box, port, value}:
     change it.  Shared equipment -- the page confirms first; refused while a route
@@ -865,6 +903,7 @@ def portspeed():
 
 
 @app.route("/api/portlabel", methods=["POST"])
+@_one_off_write
 def portlabel():
     """POST {box, port, label}: rename a port (g3 varid 303, exe 344)."""
     try:
@@ -891,6 +930,9 @@ def run():
     except Exception as exc:
         return jsonify(success=False, error=str(exc)), 400
     with _lock:
+        refused = _draining()
+        if refused:
+            return refused
         if JOB["running"]:
             return _busy_error()
         os.makedirs(RUNS_DIR, exist_ok=True)
@@ -943,6 +985,9 @@ def batch():
     except Exception as exc:
         return jsonify(success=False, error=str(exc)), 400
     with _lock:
+        refused = _draining()
+        if refused:
+            return refused
         if JOB["running"]:
             return _busy_error()
         os.makedirs(RUNS_DIR, exist_ok=True)
@@ -1017,7 +1062,24 @@ def run_status():
                        ok=JOB["ok"], params=JOB["params"],
                        owner=owner, started=JOB.get("started"),
                        mine=not owner or owner == _client(), last=last.strip(),
+                       updating=DRAIN["on"], writes=WRITES["n"],
                        events=JOB["events"][since:])
+
+
+@app.route("/api/drain", methods=["POST"])
+def drain():
+    """POST {on: true|false}, from this PC only (update_mcroute.ps1).  On: no new
+    run or one-off write may start; the caller polls GET /api/run until running
+    is false and writes is 0, then stops the app.  Off: back to normal (an
+    update that was abandoned)."""
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return jsonify(success=False, error="only from the PC the app runs on"), 403
+    on = bool((request.json or {}).get("on", True))
+    with _lock:
+        DRAIN.update(on=on, since=time.time() if on else None)
+        return jsonify(success=True, updating=on, running=JOB["running"],
+                       writes=WRITES["n"], owner=JOB.get("owner"),
+                       started=JOB.get("started"))
 
 
 if __name__ == "__main__":
