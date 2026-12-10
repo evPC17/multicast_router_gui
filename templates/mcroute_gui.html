@@ -410,7 +410,7 @@
                 <div class="sd-dest">
                     <button id="rl-dry" onclick="runList(false, false)" title="Read every box on every path; writes nothing">Dry run list</button>
                     <button id="rl-go" class="go" onclick="runList(true, false)" title="Route the ticked streams (asks first)">Route list</button>
-                    <button id="rl-rm" class="rm" onclick="runList(true, true)" title="Un-route and delete the ticked streams (asks first)">Remove list</button>
+                    <button id="rl-rm" class="rm" onclick="runList(true, true)" title="Un-route and delete the ticked streams (asks first)">Unroute list</button>
                     <button class="link" onclick="rlClear()" title="Empty the list (the routers are not touched)">Clear list</button>
                 </div>
                 <div class="pv-meta">Options (VLAN, expected rate, all or nothing) come from the Manual Route page. Streams are grouped by From → To router; groups run one after another, and Cancel + revert covers all of them.</div>
@@ -1447,7 +1447,7 @@ function fsToList(ip, idx) {
 
 // ---------------------------------------------------------------- history
 // Live route runs read back from runs/.  Loading streams into the Route list
-// writes nothing; Remove list (which asks first) is what un-routes them.
+// writes nothing; Unroute list (which asks first) is what un-routes them.
 let hist = null, hiSel = new Set();
 const hiKey = (r, n) => `${r.file}#${n}`;
 const hiWhen = s => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(9, 11)}:${s.slice(11, 13)}`;

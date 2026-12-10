@@ -140,7 +140,7 @@ its own To (any router, any port, the same router included), and run them as one
   (localStorage `mcroute-list`).
 - **To:** set on each row (router + port, with the port search); **Same** in the To
   header copies row 1's To to every row. Only ticked rows run.
-- **Run:** **Dry run list**, **Route list**, **Remove list** (`POST /api/batch`).
+- **Run:** **Dry run list**, **Route list**, **Unroute list** (`POST /api/batch`).
   - Items are grouped by (From router, To router). Each group is a normal
     `route_sets` run, so out ports may differ within a group. Groups run one after
     another as one job, and the page shows each group's path as it runs.
